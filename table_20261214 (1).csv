@@ -1,0 +1,7 @@
+Claim,Evidence
+7-layer autotuner architecture,"prod_*.py, end-to-end run"
+Real C kernel with config variance,"conv2d_tiled_f32, 5.8× unroll spread"
+Stability-gated measurement (100% accept),"prod_runner, 200/200 accepted"
+Cross-workload XGBoost ranker,spearman 0.99 on prior runs
+Dispatch table (50 workloads),data/dispatch.json
+Active learning is conditional on space,this run — 4-config space → no benefit

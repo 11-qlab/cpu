@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+Testing/
+*.so
+*.pkl
+data/*.pkl
+delete.txt*
