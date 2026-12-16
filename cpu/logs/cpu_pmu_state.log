@@ -1,0 +1,12 @@
+=== CPU ===
+CPU architecture: 8
+=== PMU drivers ===
+arm_dsu_0
+armv8_pmuv3
+breakpoint
+kprobe
+software
+tracepoint
+uprobe
+=== paranoid ===
+-1

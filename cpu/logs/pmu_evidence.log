@@ -1,0 +1,32 @@
+=== date ===
+2026-12-16T21:34:45+00:00
+
+=== paranoid ===
+-1
+
+=== perf stat ===
+
+ Performance counter stats for 'true':
+
+     <not counted>      cycles                                                                  (0.00%)
+   <not supported>      arm_dsu_0/cycles/                                                     
+     <not counted>      instructions                                                            (0.00%)
+     <not counted>      cache-misses                                                            (0.00%)
+
+       0.001917846 seconds time elapsed
+
+       0.001460000 seconds user
+       0.000000000 seconds sys
+
+
+
+=== pmu drivers ===
+arm_dsu_0
+armv8_pmuv3
+breakpoint
+kprobe
+software
+tracepoint
+uprobe
+
+=== cpu model ===

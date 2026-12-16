@@ -1,0 +1,43 @@
+=== perf stat on long workload ===
+
+ Performance counter stats for 'sleep 1':
+
+     <not counted>      cycles                                                                  (0.00%)
+   <not supported>      arm_dsu_0/cycles/                                                     
+     <not counted>      instructions                                                            (0.00%)
+     <not counted>      cache-misses                                                            (0.00%)
+
+       1.006193154 seconds time elapsed
+
+       0.000000000 seconds user
+       0.002643000 seconds sys
+
+
+
+=== perf stat on software event (no HW PMU needed) ===
+
+ Performance counter stats for 'sleep 1':
+
+              3.08 msec cpu-clock                                                             
+              3.09 msec task-clock                                                            
+
+       1.012669462 seconds time elapsed
+
+       0.000000000 seconds user
+       0.005798000 seconds sys
+
+
+
+=== perf stat on basic HW event alone ===
+
+ Performance counter stats for 'sleep 1':
+
+     <not counted>      cycles                                                                  (0.00%)
+   <not supported>      arm_dsu_0/cycles/                                                     
+
+       1.002930153 seconds time elapsed
+
+       0.000000000 seconds user
+       0.002182000 seconds sys
+
+

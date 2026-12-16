@@ -1,0 +1,1 @@
+perf_event_open: OPENS_BUT_ZERO -- perf_event_open succeeds but the cycles counter never increments (read 0 after a busy loop). The PMU is not exposed to this guest, so hardware counters are unusable even though opening them is permitted. Do not trust an open-only check here.

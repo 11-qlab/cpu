@@ -1,1 +1,0 @@
-XNNPACK_INCLUDE=/root/projects/XNNPACK/include/xnnpack.h ./build_xnnpack_shim.sh

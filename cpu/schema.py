@@ -89,6 +89,27 @@ DEFAULT_MACHINE = 'x86_avx2'
 _ACTIVE_MACHINE = DEFAULT_MACHINE
 
 
+
+def detect_profile() -> str:
+    """Best-fit machine profile from /proc/cpuinfo. Falls back to DEFAULT_MACHINE."""
+    try:
+        with open('/proc/cpuinfo') as f:
+            info = f.read()
+    except OSError:
+        return DEFAULT_MACHINE
+    # Arm CPU part codes -> profile
+    arm_parts = {
+        '0xd0c': 'neoverse_n1',   # N1 / Graviton2
+        '0xd40': 'neoverse_v1',   # V1 / Graviton3
+        '0xd49': 'neoverse_v2',   # V2 / Graviton4
+        '0xd46': 'neoverse_n1',   # Cortex-A510 -- closest analytical match
+    }
+    for part, name in arm_parts.items():
+        if part in info and name in MACHINE_PROFILES:
+            return name
+    return DEFAULT_MACHINE
+
+
 def set_machine(name: str) -> dict:
     """Switch the active machine profile in place.
 

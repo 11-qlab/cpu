@@ -1,0 +1,22 @@
+labels=200  slow>20us=141  train=140  hold=60  model=huber  profile=neoverse_n1  group=None
+
+metric                mean       min       max       bar  pass seeds
+----------------------------------------------------------------------
+p50                  11.2%      9.1%     12.6%       15%     5/5
+p90                  33.6%     27.0%     39.8%       45%     5/5
+p95                  53.7%     41.8%     88.4%       60%     4/5
+within_2x            98.0%     96.7%    100.0%       95%     5/5
+max_class_bias       14.4%     10.3%     18.0%       30%     5/5
+spearman             0.975     0.961     0.991      0.95     5/5
+
+MRE_slow (info)     257.7%     78.4%    499.5%   n_slow=47  (not gated)
+
+Per-class bias (worst seed, classes with >= 5 holdout pts):
+    conv   d=2 direct  :  -18.0%
+    conv   d=2 im2col  :   +7.1%
+    conv   d=2 xnnpack :   +6.0%
+    conv   d=2 winograd:   -5.3%
+    conv   d=1 direct  :   +2.3%
+    conv   d=1 fft     :   -1.6%
+
+NOT READY  (4/5 seeds pass every criterion)
