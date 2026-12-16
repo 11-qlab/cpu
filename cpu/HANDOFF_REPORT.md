@@ -1650,3 +1650,27 @@ python3 exp_path_a2.py --data data/bench_numpy.csv --tag numpy_x86 --profiles x8
 
 Everything above runs with no compiler and no network. Only `--live` benchmarking
 needs `gcc` and the XNNPACK shim.
+
+---
+
+## §15. Profile fix — x86_avx2 vs neoverse_n1 (0debdf5)
+
+Cortex-A510 (CPU part 0xd46) was falling back to x86_avx2 (simd_fp32=8)
+while labels come from this ARM64 box. `detect_profile()` in schema.py
+maps Arm CPU parts: 0xd0c→neoverse_n1, 0xd40→neoverse_v1, 0xd49→neoverse_v2,
+0xd46→neoverse_n1. acceptance_test.py defaults --profile to auto-detect.
+
+5-seed acceptance, 200 labels, 60 holdout, Huber:
+
+  metric           x86_avx2        neoverse_n1     change
+  spearman min     0.949 (4/5)  →  0.961 (5/5)     +0.012, crosses bar
+  within_2x min    93.3% (4/5)  →  96.7% (5/5)     +3.4pp, crosses bar
+  p90 mean         35.5%        →  33.6%
+  max_class_bias   25.2%        →  18.0%
+  p95 max          105.0% (4/5) →  88.4% (4/5)     better, 1 outlier
+
+5/6 metrics at 5/5 seeds (was 4/6). p95 stays at 4/5 with one seed at 88.4%
+— 3-candidate tail on 60-candidate holdout, within ±37% measurement-noise
+floor on <20us kernels (min-of-7 jitter).
+
+Evidence: logs/acceptance.log (x86), logs/acceptance_arm64_n1_auto.log (n1).
