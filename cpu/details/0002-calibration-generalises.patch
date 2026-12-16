@@ -1,0 +1,248 @@
+From 89dc8c9c88890abef9a5bc6071597141b3da4f7d Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Wed, 16 Dec 2026 16:57:29 +0000
+Subject: [PATCH] research: the calibration recipe generalises, and where it
+ does not
+
+Applied the five-label shift to every class held out in turn, not just XNNPACK:
+
+  held-out class      0 lbl      5 lbl     gain
+  matmul           18327.1%    101.9%     180x
+  conv2d/xnnpack     731.8%     13.2%      55x
+  conv2d/im2col      390.6%     26.1%      15x
+  conv1d/direct      136.1%      9.3%      15x
+  conv1d/fft          59.8%      9.0%     6.7x
+  conv2d/direct       62.0%     16.2%     3.8x
+  conv3d/direct       11.7%     13.8%     0.8x
+  conv2d/winograd     58.9%     77.2%     0.8x
+
+Five of eight improve substantially. The two that do not define the rule:
+winograd MIXES two implementations in one class (25 real F(2,3) at 62.8us, 26
+direct fallbacks at 411.6us -- a 6.6x split), so no single scale fits both; and
+conv3d/direct was already well predicted, so the shift overcorrects.
+
+CORRECTION to 13.10: that section called the unseen-class failure unrepairable.
+It is not repairable by BOUNDING -- which is what was tested there -- but a level
+correction takes matmul from 18327% to ~102%. 'Unrepairable' was too strong.
+
+Matmul's gain is noisy (180x-252x across seed counts) because the class has 20
+candidates and spends 5 estimating the shift, so the audit gates on the effect
+being large rather than on a specific multiple.
+---
+ HANDOFF_REPORT.md       | 58 ++++++++++++++++++++++++++++++++++++++---
+ exp_new_backend.py      | 48 ++++++++++++++++++++++++++++++++++
+ tests/test_calibrate.py | 33 +++++++++++++++++++++++
+ verify_claims.py        | 17 ++++++++++++
+ 4 files changed, 153 insertions(+), 3 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 596595f..9024cdb 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1356,9 +1356,15 @@ Neither moves a single number, and each fails for its own reason:
+   model makes and never binds either.
+ 
+ **The lesson is that this is a missing-information problem, not a
+-bounded-output problem.** No constraint can recover what the absent feature
+-block would have told the model. The only two real options are to label some of
+-the new class, or to detect and refuse — which is what the guard in §13.7 does.
++bounded-output problem.** No constraint recovers what the absent feature block
++would have told the model.
++
++*Correction (§13.13).* That sentence was too strong. A constraint cannot fix it,
++but a **level correction** can: matmul goes from 18327% to 102% p50 under the
++five-label shift of §13.12 — a 180× improvement, on the class I had just called
++catastrophic. It is still poor in absolute terms, but "unrepairable" was wrong.
++The right statement is that the failure is not fixable *by bounding*; it is
++partly fixable by recalibration.
+ 
+ **A side finding about the machine profile.** Eight of the 400 candidates have
+ a roofline lower bound *above* their measured latency, which means the kernel
+@@ -1442,6 +1448,52 @@ Two things it changed, both worth knowing:
+   pool, v2 is marginally better (p90 28.9% against 29.8%). So v3 stays opt-in,
+   as decided — the honest summary is that it is a wash on this pool, not a win.
+ 
++## 13.13 Is the calibration recipe general? Mostly, and the exceptions are informative
++
++§13.12 showed five labels plus a multiplicative shift recover a new backend
++(XNNPACK). One class proves little, so the recipe was applied to every class in
++turn, held out entirely:
++
++| held-out class | 0 labels | 5 labels | 10 labels | spearman at 0 | gain |
++|---|---|---|---|---|---|
++| matmul | 18327.1% | **101.9%** | 65.8% | — | **180×** |
++| conv2d/xnnpack | 731.8% | **13.2%** | 12.8% | 0.971 | **55×** |
++| conv2d/im2col | 390.6% | 26.1% | 25.7% | 0.898 | 15× |
++| conv1d/direct | 136.1% | 9.3% | 9.2% | 0.959 | 15× |
++| conv1d/fft | 59.8% | 9.0% | 7.8% | 0.977 | 6.7× |
++| conv2d/direct | 62.0% | 16.2% | 14.3% | 0.996 | 3.8× |
++| conv3d/direct | 11.7% | 13.8% | 14.8% | 0.950 | 0.8× |
++| conv2d/winograd | 58.9% | 77.2% | 80.0% | 0.918 | **0.8×** |
++
++Five of eight improve substantially. Two get slightly *worse*, and they explain
++the rule:
++
++- **conv2d/winograd mixes two implementations in one class.** 25 candidates are
++  real F(2,3) (median 62.8 µs) and 26 are fallbacks to the direct kernel
++  (411.6 µs) — a 6.6× split. No single multiplicative shift can fit both, so the
++  correction fits one half and damages the other.
++- **conv3d/direct was already well predicted** (11.7%), so there was nothing to
++  correct and the shift overcorrects slightly.
++
++So the recipe is not "any held-out class": it applies when the class is a
++**single implementation with a systematic level offset**. That covers the case
++it was built for — onboarding a backend — and fails on heterogeneous classes.
++
++Matmul's gain is noisy — 180× to 252× depending on seed count — because the
++class has only 20 candidates and spends 5 of them estimating the shift. The
++direction is not in doubt; the exact multiple is.
++
++Matmul's gain is noisy — 180× to 252× depending on seed count — because the
++class has only 20 candidates and spends 5 of them estimating the shift. The
++direction is not in doubt; the exact multiple is.
++
++**And it fixes the degenerate case.** Matmul had an undefined spearman because
++the model predicted a near-constant for every matmul candidate; a constant is
++exactly what a level shift corrects, which is why it gains 180× despite ranking
++being meaningless. Ranking and level are separate failures and need separate
++remedies: the shift repairs level, nothing repairs ranking, and the guard flags
++both.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/exp_new_backend.py b/exp_new_backend.py
+index dee7a1c..9f0fa4e 100644
+--- a/exp_new_backend.py
++++ b/exp_new_backend.py
+@@ -63,6 +63,42 @@ def run(path='data/bench_arm64_xnn.csv', profile='neoverse_v2',
+     return pd.DataFrame(rows), len(te)
+ 
+ 
++def generalise(path='data/bench_arm64_xnn.csv', profile='neoverse_v2',
++               min_class=15, seeds=15):
++    """Apply the shift to every held-out class, not just the one it came from."""
++    schema.set_machine(profile)
++    cands, lat, _ = from_dataframe(pd.read_csv(path))
++    lat = np.asarray(lat, float)
++    keys = np.array([f'{c.op}/d{c.dims}/{c.variant}' for c in cands])
++    rows = []
++    for k in sorted(set(keys)):
++        m = keys == k
++        if m.sum() < min_class:
++            continue
++        tr = [cands[i] for i in np.where(~m)[0]]
++        te = [cands[i] for i in np.where(m)[0]]
++        tl = lat[m]
++        r = Ranker('huber', feature_set='v2').fit(tr, lat[~m])
++        p0 = r.predict(te)
++        base = float(np.median(np.abs(p0 - tl) / tl)) * 100
++        rho = spearmanr(p0, tl).statistic
++        vals = []
++        for s in range(seeds):
++            idx = np.random.default_rng(s).permutation(len(te))
++            cal, rest = idx[:5], idx[5:]
++            if len(rest) < 3:
++                continue
++            shift = np.median(np.log(tl[cal]) - np.log(p0[cal]))
++            p = p0[rest] * np.exp(shift)
++            vals.append(np.median(np.abs(p - tl[rest]) / tl[rest]) * 100)
++        after = float(np.mean(vals)) if vals else float('nan')
++        rows.append(dict(cls=k, n=int(m.sum()), p50_before=base,
++                         p50_after_5=after,
++                         gain=base / max(after, 1e-9),
++                         spearman=float(rho) if np.isfinite(rho) else float('nan')))
++    return pd.DataFrame(rows)
++
++
+ if __name__ == '__main__':
+     df, n = run()
+     print(f'A new backend ({NEW}, {n} held-out candidates) with zero labels for it,')
+@@ -74,3 +110,15 @@ if __name__ == '__main__':
+     print('Five labels and a shift recover in-distribution accuracy (~11% p50).')
+     df.to_csv('results_new_backend.csv', index=False)
+     print('\n[saved] results_new_backend.csv')
++
++    print('\n\nDOES THE RECIPE GENERALISE? Hold out each class in turn:\n')
++    g = generalise()
++    print(f'{"held-out class":22s} {"0 lbl":>9s} {"5 lbl":>9s} {"gain":>7s} {"rho@0":>7s}')
++    for _, r in g.sort_values('gain', ascending=False).iterrows():
++        print(f'{r.cls:22s} {r.p50_before:8.1f}% {r.p50_after_5:8.1f}% '
++              f'{r.gain:6.1f}x {r.spearman:7.3f}')
++    print('\nIt helps single-implementation classes with a level offset, and')
++    print('fails where a class mixes implementations (winograd: real F(2,3)')
++    print('for some candidates, direct fallback for others).')
++    g.to_csv('results_new_backend_general.csv', index=False)
++    print('\n[saved] results_new_backend_general.csv')
+diff --git a/tests/test_calibrate.py b/tests/test_calibrate.py
+index ec0dc6a..573060e 100644
+--- a/tests/test_calibrate.py
++++ b/tests/test_calibrate.py
+@@ -60,3 +60,36 @@ def test_experiment_reproduces_the_headline():
+     assert zero.p50 > 500, zero.p50
+     assert five.p50 < 30, five.p50
+     assert zero.spearman > 0.9
++
++
++def test_recipe_generalises_but_not_to_mixed_classes():
++    """The shift helps single-implementation classes and fails on mixed ones.
++
++    Winograd is the counter-example that defines the rule: 25 real F(2,3)
++    candidates and 26 direct fallbacks in one class, a 6.6x spread that no
++    single scale can fit.
++    """
++    from exp_new_backend import generalise
++    g = generalise(seeds=6).set_index('cls')
++    # a single-implementation class with a level offset must improve
++    assert g.loc['conv/d2/xnnpack', 'gain'] > 5
++    # the degenerate constant-prediction class must improve too
++    assert g.loc['matmul/d2/basic', 'gain'] > 10
++    # the mixed class must not
++    assert g.loc['conv/d2/winograd', 'gain'] < 1.5
++
++
++def test_winograd_really_is_two_implementations():
++    import pandas as pd
++    import numpy as np
++    import schema
++    from model import from_dataframe
++    schema.set_machine('neoverse_v2')
++    cands, lat, syn = from_dataframe(pd.read_csv('data/bench_arm64_xnn.csv'))
++    lat = np.asarray(lat, float); syn = np.asarray(syn)
++    keys = np.array([f'{c.op}/d{c.dims}/{c.variant}' for c in cands])
++    m = keys == 'conv/d2/winograd'
++    assert syn[m].sum() > 5 and (1 - syn[m]).sum() > 5, 'expected a mixed class'
++    real = np.median(lat[m][syn[m] == 0])
++    fallback = np.median(lat[m][syn[m] == 1])
++    assert fallback / real > 3, 'the two implementations should differ a lot'
+diff --git a/verify_claims.py b/verify_claims.py
+index 23158d8..3c228ac 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -554,6 +554,23 @@ def main():
+     claim('§13.12 shift does not change ranking',
+           float(abs(f5.spearman - z.spearman) < 0.02), 1, 0)
+ 
++    # ---- §13.13 does the calibration recipe generalise? -----------------
++    from exp_new_backend import generalise
++    gg = generalise(seeds=6).set_index('cls')
++    claim('§13.13 xnnpack gain from the shift', gg.loc['conv/d2/xnnpack', 'gain'],
++          55.4, 12.0)
++    # matmul has 20 candidates and spends 5 on calibration, so the shift is
++    # noisy: the gain ranged 180x-252x across seed counts. Gate on the effect
++    # being large, not on a specific value.
++    claim('§13.13 matmul gain is large (>50x)',
++          float(gg.loc['matmul/d2/basic', 'gain'] > 50), 1, 0)
++    claim('§13.13 matmul p50 after the shift is <200%',
++          float(gg.loc['matmul/d2/basic', 'p50_after_5'] < 200), 1, 0)
++    claim('§13.13 winograd does NOT improve (mixed class)',
++          float(gg.loc['conv/d2/winograd', 'gain'] < 1.5), 1, 0)
++    claim('§13.13 most classes improve (5 of 8 above 2x)',
++          int((gg.gain > 2).sum()), 5, 1)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

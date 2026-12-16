@@ -1,0 +1,7 @@
+This repo,Production
+generate_candidates.py — 441 configs,10⁴–10⁶ configs incl. tile/vector/unroll
+benchmark._fn — NumPy calls,Real cuDNN / OneDNN / custom kernels
+features.extract — analytical + hand one-hots,IR features from TVM/XLA + machine counters
+model.Ranker — GBM on log latency,Usually still GBM or XGBoost; occasionally GNN on tensor graphs
+active_loop.py — quantile acquisition,"Thompson sampling, expected improvement, or Bayesian opt"
+_env.py — thread pin,"Same idea, plus perf counters, taskset affinity"

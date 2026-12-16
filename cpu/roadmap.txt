@@ -1,0 +1,28 @@
+Pipeline is healthy. Final read of your numbers:
+
+Run spearman top-10 hit Notes
+demo.py (150 train, 100 hold) +0.984 0.70 ✅ no negatives, no floor ties
+train.py (200 train, 100 hold) +0.976 0.70 ✅ model saved
+rank.py top-20 — — ✅ distinct ms values, monotone
+active_loop.py (31% of budget) +0.915 0.80 ✅ active sampling working
+
+The negative-latency bug is fixed and the tie-collapse is gone. exp(log-latency) with upper clip only was the right call.
+
+What's now limiting quality (ranked)
+
+1. Label fidelity — biggest limiter. im2col and direct look near-identical in your bench because both end up in NumPy. The surrogate can't learn direct vs im2col vs winograd cost structure if the label doesn't reflect it. This is the single highest-leverage next step.
+2. winograd is synthetic=1 — a fake label pollutes training.
+3. Pool flat spots — pool(64,) and pool(128,) predict identically (0.0407 ms both). Model is averaging because pooling is cheap across the board; real cost difference is in cache behavior, which your features only capture as l1_fit/l2_fit. Fine for now, but a hint that pooling needs a cache-aware feature, not more trees.
+4. Metric asymmetry — top-10 hit treats a miss on a 100 µs candidate the same as a miss on a 50 µs one. A regret@K metric (Σ true_latency of your pred-top-K − Σ true_latency of true-top-K) would tell you how much time you actually waste, which is what matters for "should I trust the surrogate instead of running?"
+
+Suggested next move
+
+Add multi-channel im2col + a small C direct conv via ctypes in benchmark._fn. That does three things at once:
+
+· Makes direct genuinely slower than im2col for multi-channel inputs → the surrogate has something real to learn
+· Provides real labels for 3D conv → fixes the "extrapolation risk" row in your table
+· Makes winograd implementable against a real baseline instead of synthetic=1
+
+Then add a regret_at_k function to model.py (~10 lines) so your active loop optimizes wasted microseconds, not just hit-count.
+
+Want me to drop in the C kernel + ctypes wrapper + the regret@K metric?

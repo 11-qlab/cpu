@@ -1,0 +1,583 @@
+From d1c7dee8d40f196b058619117129e104df298bf7 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Wed, 16 Dec 2026 17:52:40 +0000
+Subject: [PATCH] research: the framework applied to quantum hardware kernels
+
+Tested on real hardware data rather than by analogy. Kingston-156Q (CC-BY-4.0):
+216 non-probe circuits on IBM Heron r2 ibm_kingston, four batches over 85
+minutes, per-circuit error from 1024 shots. Features are free circuit
+properties; target is mean_abs_z_err.
+
+  split              n     p50      p90   spearman
+  val               48    1.8%    15.9%     0.972
+  test_temporal     48    2.7%    11.6%     0.986
+  test_ood_physics  24   88.1%    93.0%     0.730
+
+What carries over:
+- Ranking. 0.986 against 0.603 for CZ count alone (calibrated single-feature
+  ridge). Top-10 selection: 80% hit rate at 1.6% regret, against 40% / 84%.
+- Intervals. 93.8% coverage at nominal 90%.
+- The shape of the OOD failure: level collapses, ranking partly survives -- the
+  same pattern as a new operator class on CPU.
+
+One floor is absent. On CPU one candidate in ten moved by more than 20% between
+runs. Here 27 configs measured in more than one batch agree to a median sd of
+0.0065 on a 0.03-1.0 scale, because averaging 1024 shots removes noise that
+minimum-of-seven timing cannot. The floors are properties of the measurement
+protocol, not of the modelling problem.
+
+A bug worth recording: the first conformal run gave 70.8% coverage at nominal
+90%, which looked like the method failing under temporal shift. It was in-sample
+calibration scores -- a boosted model fits its own training data almost
+perfectly, so the scores were near zero and the intervals collapsed. Out-of-fold
+scores on the same data give 93.8%. Coverage holds only if the scores are honest.
+
+- exp_quantum.py, tests/test_quantum.py, data/quantum_circuits.parquet (+ README
+  with attribution), verify_claims.py now 108 checks.
+---
+ HANDOFF_REPORT.md               |  31 +++++
+ README.md                       |   1 +
+ data/quantum_circuits.README.md |  12 ++
+ data/quantum_circuits.parquet   | Bin 0 -> 15617 bytes
+ exp_quantum.py                  | 198 ++++++++++++++++++++++++++++++++
+ tests/test_quantum.py           |  69 +++++++++++
+ verify_claims.py                |  21 ++++
+ 7 files changed, 332 insertions(+)
+ create mode 100644 data/quantum_circuits.README.md
+ create mode 100644 data/quantum_circuits.parquet
+ create mode 100644 exp_quantum.py
+ create mode 100644 tests/test_quantum.py
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 9024cdb..3891a19 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1494,6 +1494,37 @@ being meaningless. Ranking and level are separate failures and need separate
+ remedies: the shift repairs level, nothing repairs ranking, and the guard flags
+ both.
+ 
++## 13.14 The framework on quantum hardware kernels
++
++The CPU claims were tested on real quantum-hardware data rather than by analogy.
++Kingston-156Q (CC-BY-4.0): 216 non-probe circuits on IBM Heron r2 `ibm_kingston`,
++four batches over 85 minutes, per-circuit error from 1024 shots. Features are
++free circuit properties; the target is `mean_abs_z_err`.
++
++| split | n | p50 | p90 | spearman |
++|---|---|---|---|---|
++| val | 48 | 1.8% | 15.9% | 0.972 |
++| test_temporal | 48 | 2.7% | 11.6% | 0.986 |
++| test_ood_physics | 24 | 88.1% | 93.0% | 0.730 |
++
++What carries over: ranking (0.986 against 0.603 for CZ count alone; top-10 hit
++rate 80% at 1.6% regret against 40% and 84%), intervals (93.8% at nominal 90%),
++and the shape of the out-of-distribution failure (level collapses, ranking
++partly survives — the same pattern as a new operator class on CPU).
++
++**One floor is absent.** On CPU one candidate in ten moved by more than 20%
++between runs. Here 27 configurations measured in more than one batch agree to a
++median sd of 0.0065 on a 0.03–1.0 scale, because averaging 1024 shots removes
++the noise that minimum-of-seven timing cannot. The floors are properties of the
++measurement protocol, not of the modelling problem.
++
++**A bug worth recording.** The first conformal run gave 70.8% coverage at a
++nominal 90%, which looked like a real failure of the method under temporal
++shift. It was in-sample calibration scores: a boosted model fits its own
++training data almost perfectly, so the scores were near zero and the intervals
++collapsed. Out-of-fold scores on the same data give 93.8%. Coverage is
++guaranteed only if the calibration scores are honest.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/README.md b/README.md
+index 83b0ef8..7b0e575 100644
+--- a/README.md
++++ b/README.md
+@@ -35,6 +35,7 @@ numbers still come from exact CPU runs.
+   topk_eval.py            Top-K regret / hit-rate evaluation
+   shortlist.py            Rank unseen workloads + intervals + OOD guard
+   leave_one_class_out.py  Can it predict an operator class it never saw? (no)
++  exp_quantum.py          The same framework on IBM quantum-hardware data
+   calibrate.py            Few-label level calibration for a new backend
+   exp_new_backend.py      What a new backend costs (5 labels, not a relabel)
+   exp_repair_loco.py      Two attempted repairs for that, both ineffective
+diff --git a/data/quantum_circuits.README.md b/data/quantum_circuits.README.md
+new file mode 100644
+index 0000000..fb95b8a
+--- /dev/null
++++ b/data/quantum_circuits.README.md
+@@ -0,0 +1,12 @@
++# quantum_circuits.parquet
++
++Source: Kingston-156Q dataset, JzAfridi, Hugging Face, CC-BY-4.0.
++https://huggingface.co/datasets/JzAfridi/Kingston-156Q  (circuits.parquet)
++
++216 non-probe circuits executed on IBM Heron r2 `ibm_kingston` in four batches
++across an 85-minute window. Columns used here: depth, cz_count, sx_count,
++transpiled_depth, noise_fold_r, twirled, family, batch_id, split, and the
++target `mean_abs_z_err` (per-circuit error, 1024 shots per circuit).
++
++Included so `exp_quantum.py` is runnable offline. Attribution required by the
++licence; see the dataset card for the full description.
+diff --git a/data/quantum_circuits.parquet b/data/quantum_circuits.parquet
+new file mode 100644
+index 0000000000000000000000000000000000000000..41e091be5fe62efdd8074f5418a3edc93db2e262
+GIT binary patch
+literal 15617
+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
+OP}5lW^IrI$pZ^c%>@YU~
+
+literal 0
+HcmV?d00001
+
+diff --git a/exp_quantum.py b/exp_quantum.py
+new file mode 100644
+index 0000000..1592d47
+--- /dev/null
++++ b/exp_quantum.py
+@@ -0,0 +1,198 @@
++import _env  # noqa: F401
++"""Does the framework transfer to quantum hardware kernels?
++
++The CPU work (HANDOFF_REPORT.md) concluded that a surrogate should be judged as
++a ranker, that intervals beat point estimates, and that three floors bound
++absolute accuracy. This tests those claims on real quantum-hardware data rather
++than by analogy.
++
++Data: Kingston-156Q (JzAfridi, HuggingFace, CC-BY-4.0), 216 non-probe circuits
++run on IBM Heron r2 `ibm_kingston` across four batches in an 85-minute window.
++Target: mean_abs_z_err, a per-circuit error measured from 1024 shots. Features
++are circuit-level and free: depth, CZ count, SX count, transpiled depth, noise
++folding factor r, twirl flag, and family.
++
++    python3 exp_quantum.py            # expects data/quantum_circuits.parquet
++
++What transfers and what does not is the point; see the printed summary.
++"""
++import numpy as np
++import pandas as pd
++from scipy.stats import spearmanr
++from sklearn.ensemble import GradientBoostingRegressor
++from sklearn.linear_model import Ridge
++from sklearn.model_selection import KFold
++from sklearn.pipeline import make_pipeline
++from sklearn.preprocessing import StandardScaler
++
++PATH = 'data/quantum_circuits.parquet'
++FEAT = ['depth', 'cz_count', 'sx_count', 'transpiled_depth', 'noise_fold_r', 'twirled']
++
++
++def load(path=PATH):
++    d = pd.read_parquet(path)
++    m = d[d.family != 'probe'].copy().reset_index(drop=True)
++    return m
++
++
++def build(df, fams):
++    out = [df[FEAT].to_numpy(float)]
++    for f in fams:
++        out.append((df.family == f).to_numpy(float)[:, None])
++    return np.hstack(out)
++
++
++def _model():
++    return GradientBoostingRegressor(n_estimators=300, max_depth=3,
++                                     learning_rate=0.05, subsample=0.9,
++                                     random_state=0)
++
++
++def _logy(df):
++    return np.log(np.maximum(df.mean_abs_z_err.to_numpy(float), 1e-4))
++
++
++def cv(m):
++    """5-fold cross-validated accuracy and ranking quality."""
++    fams = sorted(m.family.unique())
++    X, y = build(m, fams), _logy(m)
++    oof = np.zeros(len(m))
++    for tr, te in KFold(5, shuffle=True, random_state=0).split(X):
++        oof[te] = np.exp(_model().fit(X[tr], y[tr]).predict(X[te]))
++    t = m.mean_abs_z_err.to_numpy(float)
++    r = np.abs(oof - t) / t
++    return dict(p50=float(np.median(r)) * 100, p90=float(np.percentile(r, 90)) * 100,
++                rho=float(spearmanr(oof, t).statistic))
++
++
++def temporal(m):
++    """Train on the first split, test on later batches and on a new regime."""
++    fams = sorted(m.family.unique())
++    tr = m[m.split == 'train']
++    mod = _model().fit(build(tr, fams), _logy(tr))
++    out = {}
++    for name in ('val', 'test_temporal', 'test_ood_physics'):
++        te = m[m.split == name]
++        if not len(te):
++            continue
++        p = np.exp(mod.predict(build(te, fams)))
++        t = te.mean_abs_z_err.to_numpy(float)
++        r = np.abs(p - t) / t
++        out[name] = dict(n=len(te), p50=float(np.median(r)) * 100,
++                         p90=float(np.percentile(r, 90)) * 100,
++                         rho=float(spearmanr(p, t).statistic))
++    return out
++
++
++def baselines(m):
++    """A calibrated single-feature model, so the comparison is about features
++    rather than about units."""
++    tr = m[m.split == 'train']
++    te = m[m.split == 'test_temporal']
++    t = te.mean_abs_z_err.to_numpy(float)
++    out = {}
++    for col in ('cz_count', 'transpiled_depth', 'noise_fold_r'):
++        b = make_pipeline(StandardScaler(), Ridge()).fit(
++            tr[[col]].to_numpy(float), _logy(tr))
++        p = np.exp(b.predict(te[[col]].to_numpy(float)))
++        r = np.abs(p - t) / t
++        out[col] = dict(p50=float(np.median(r)) * 100,
++                        rho=float(spearmanr(p, t).statistic))
++    return out
++
++
++def topk(m, ks=(5, 10, 20)):
++    fams = sorted(m.family.unique())
++    tr, te = m[m.split == 'train'], m[m.split == 'test_temporal']
++    mod = _model().fit(build(tr, fams), _logy(tr))
++    p = np.exp(mod.predict(build(te, fams)))
++    t = te.mean_abs_z_err.to_numpy(float)
++    cz = te.cz_count.to_numpy(float)
++
++    def one(pred, K):
++        pi, ti = np.argsort(pred)[:K], np.argsort(t)[:K]
++        hit = len(set(pi) & set(ti)) / K
++        reg = (t[pi].sum() - t[ti].sum()) / max(t[ti].sum(), 1e-12)
++        return hit * 100, reg * 100
++
++    rows = []
++    for K in ks:
++        h, r = one(p, K)
++        hb, rb = one(cz, K)
++        rows.append(dict(k=K, hit=h, regret=r, base_hit=hb, base_regret=rb))
++    return pd.DataFrame(rows)
++
++
++def label_variance(m):
++    """Repeatability: equivalent circuit configs measured in different batches."""
++    key = ['family', 'cz_count', 'sx_count', 'noise_fold_r']
++    g = m.groupby(key).agg(nb=('batch_id', 'nunique'),
++                           sd=('mean_abs_z_err', 'std'))
++    multi = g[g.nb > 1]
++    return dict(n_configs=int(len(g)), n_repeated=int(len(multi)),
++                median_sd=float(multi.sd.median()) if len(multi) else float('nan'))
++
++
++def conformal(m, nominal=(0.8, 0.9)):
++    """Coverage with OUT-OF-FOLD calibration scores.
++
++    In-sample calibration scores are near zero for a boosted model, which
++    collapses the interval to nothing. That mistake produced a spurious
++    'conformal fails on quantum data' result before it was caught.
++    """
++    fams = sorted(m.family.unique())
++    tr, te = m[m.split == 'train'], m[m.split == 'test_temporal']
++    Xc, yc = build(tr, fams), _logy(tr)
++    s = np.zeros(len(tr))
++    for a, b in KFold(5, shuffle=True, random_state=0).split(Xc):
++        p = np.exp(_model().fit(Xc[a], yc[a]).predict(Xc[b]))
++        s[b] = np.abs(p - np.exp(yc[b])) / np.exp(yc[b])
++    mod = _model().fit(Xc, yc)
++    p = np.exp(mod.predict(build(te, fams)))
++    t = te.mean_abs_z_err.to_numpy(float)
++    rows = []
++    for nom in nominal:
++        k = min(max(int(np.ceil((len(s) + 1) * nom)), 1), len(s))
++        q = float(np.sort(s)[k - 1])
++        lo, hi = p * (1 - q), p * (1 + q)
++        rows.append(dict(nominal=nom * 100,
++                         coverage=float(np.mean((t >= lo) & (t <= hi))) * 100,
++                         width=float(np.median((hi - lo) / t)) * 100))
++    return pd.DataFrame(rows)
++
++
++if __name__ == '__main__':
++    m = load()
++    print(f'{len(m)} circuits on ibm_kingston, target mean_abs_z_err '
++          f'in [{m.mean_abs_z_err.min():.3f}, {m.mean_abs_z_err.max():.3f}]\n')
++
++    c = cv(m)
++    print('5-fold CV')
++    print(f'  GBM   p50 {c["p50"]:.1f}%  p90 {c["p90"]:.1f}%  rho {c["rho"]:.3f}\n')
++
++    print('Temporal and physics-regime generalisation')
++    for k, v in temporal(m).items():
++        print(f'  {k:18s} n={v["n"]:3d}  p50 {v["p50"]:6.1f}%  '
++              f'p90 {v["p90"]:6.1f}%  rho {v["rho"]:.3f}')
++
++    print('\nCalibrated single-feature baselines on the temporal split')
++    for k, v in baselines(m).items():
++        print(f'  {k:18s} p50 {v["p50"]:6.1f}%  rho {v["rho"]:.3f}')
++
++    print('\nTop-K: identify the lowest-error circuits without running them')
++    tk = topk(m)
++    for _, r in tk.iterrows():
++        print(f'  K={int(r.k):2d}  hit {r.hit:5.1f}%  regret {r.regret:5.1f}%   '
++              f'(cz_count alone: hit {r.base_hit:5.1f}%, regret {r.base_regret:5.1f}%)')
++
++    lv = label_variance(m)
++    print(f'\nLabel repeatability: {lv["n_repeated"]}/{lv["n_configs"]} configs '
++          f'measured in more than one batch, median sd {lv["median_sd"]:.4f}')
++
++    print('\nConformal coverage (out-of-fold calibration)')
++    for _, r in conformal(m).iterrows():
++        print(f'  nominal {r.nominal:.0f}%  coverage {r.coverage:5.1f}%  '
++              f'median width {r.width:4.0f}%')
++
++    tk.to_csv('results_quantum_topk.csv', index=False)
++    print('\n[saved] results_quantum_topk.csv')
+diff --git a/tests/test_quantum.py b/tests/test_quantum.py
+new file mode 100644
+index 0000000..470170d
+--- /dev/null
++++ b/tests/test_quantum.py
+@@ -0,0 +1,69 @@
++"""The framework applied to quantum hardware kernels.
++
++Data: Kingston-156Q (CC-BY-4.0), 216 circuits on IBM Heron r2. These tests pin
++the claims made in the paper's quantum section, including the one that was
++wrong first time round: conformal coverage collapses if calibration scores are
++computed in-sample.
++"""
++import sys
++import os
++
++sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
++
++import numpy as np
++import pytest
++
++import exp_quantum as Q
++
++
++@pytest.fixture(scope='module')
++def data():
++    return Q.load()
++
++
++def test_data_loads_with_expected_shape(data):
++    assert len(data) == 216
++    assert data.family.nunique() == 3
++    assert data.mean_abs_z_err.between(0.01, 1.01).all()
++
++
++def test_model_beats_calibrated_single_feature_baselines(data):
++    c = Q.cv(data)
++    b = Q.baselines(data)
++    assert c['rho'] > 0.95
++    for col, v in b.items():
++        assert c['rho'] > v['rho'] + 0.2, f'{col} baseline unexpectedly strong'
++
++
++def test_generalises_forward_in_time(data):
++    t = Q.temporal(data)
++    assert t['test_temporal']['rho'] > 0.9
++    assert t['test_temporal']['p50'] < 15
++
++
++def test_new_physics_regime_degrades_but_still_ranks(data):
++    t = Q.temporal(data)
++    ood = t['test_ood_physics']
++    assert ood['p50'] > t['test_temporal']['p50'] * 5
++    assert ood['rho'] > 0.5, 'ranking should survive even where the level does not'
++
++
++def test_topk_beats_the_gate_count_baseline(data):
++    tk = Q.topk(data, ks=(10,)).iloc[0]
++    assert tk.hit > tk.base_hit
++    assert tk.regret < tk.base_regret
++
++
++def test_labels_are_more_repeatable_than_cpu_timings(data):
++    lv = Q.label_variance(data)
++    assert lv['n_repeated'] > 5
++    # CPU timings moved >20% for one candidate in ten; shot-averaged fidelity
++    # does not (error scale here is 0.03-1.0)
++    assert lv['median_sd'] < 0.02
++
++
++def test_conformal_needs_out_of_fold_scores(data):
++    c = Q.conformal(data)
++    for _, r in c.iterrows():
++        assert r.coverage > r.nominal - 10, (
++            'coverage far below nominal suggests in-sample calibration scores')
+diff --git a/verify_claims.py b/verify_claims.py
+index 3c228ac..01a05b6 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -571,6 +571,27 @@ def main():
+     claim('§13.13 most classes improve (5 of 8 above 2x)',
+           int((gg.gain > 2).sum()), 5, 1)
+ 
++    # ---- §13.14 the framework on quantum hardware ----------------------
++    import exp_quantum as Q
++    qm = Q.load()
++    qcv = Q.cv(qm)
++    claim('§13.14 quantum CV p50', qcv['p50'], 2.9, 1.5)
++    claim('§13.14 quantum CV spearman', qcv['rho'], 0.987, 0.01)
++    qt = Q.temporal(qm)
++    claim('§13.14 temporal p50', qt['test_temporal']['p50'], 2.7, 1.5)
++    claim('§13.14 temporal spearman', qt['test_temporal']['rho'], 0.986, 0.01)
++    claim('§13.14 OOD regime p50', qt['test_ood_physics']['p50'], 88.1, 8.0)
++    claim('§13.14 OOD regime still ranks', qt['test_ood_physics']['rho'], 0.730, 0.05)
++    qb = Q.baselines(qm)
++    claim('§13.14 cz_count baseline spearman', qb['cz_count']['rho'], 0.603, 0.05)
++    qtk = Q.topk(qm, ks=(10,)).iloc[0]
++    claim('§13.14 quantum top-10 hit rate', qtk.hit, 80.0, 5.0)
++    claim('§13.14 quantum top-10 regret', qtk.regret, 1.6, 1.0)
++    qlv = Q.label_variance(qm)
++    claim('§13.14 quantum label sd', qlv['median_sd'], 0.0065, 0.003)
++    qc = Q.conformal(qm, nominal=(0.9,)).iloc[0]
++    claim('§13.14 quantum conformal 90% coverage', qc.coverage, 93.8, 6.0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

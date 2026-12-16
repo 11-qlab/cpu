@@ -1,0 +1,1 @@
+XNNPACK_INCLUDE=/path/to/dir/with/both/headers ./build_xnnpack_shim.sh
