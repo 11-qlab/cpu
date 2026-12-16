@@ -1,0 +1,51 @@
+Pool 400 = 80 held out + 320 to sample from
+Budget 40 -> 160 labels, K=20
+
+strategy      labels     hit   regret     p90
+random            40   82.0%    26.4%  103.5%
+random            60   85.0%    74.9%   89.3%
+random            80   85.0%    21.8%   80.3%
+random           100   85.0%    18.2%   65.7%
+random           120   88.0%    17.7%   61.5%
+random           140   91.0%    12.5%   56.6%
+random           160   89.0%    51.4%   54.4%
+
+uncertainty       40   82.0%    26.4%  103.5%
+uncertainty       60   85.0%    19.3%   84.3%
+uncertainty       80   83.0%    11.9%   66.0%
+uncertainty      100   85.0%    15.6%   58.8%
+uncertainty      120   85.0%    12.8%   51.8%
+uncertainty      140   83.0%    14.0%   47.5%
+uncertainty      160   86.0%    11.6%   41.7%
+
+ei                40   82.0%    26.4%  103.5%
+ei                60   85.0%    15.1%   88.6%
+ei                80   84.0%     9.0%   69.9%
+ei               100   87.0%     9.2%   66.6%
+ei               120   88.0%     8.7%   66.6%
+ei               140   89.0%     8.4%   61.8%
+ei               160   92.0%     6.0%   59.1%
+
+thompson          40   82.0%    26.4%  103.5%
+thompson          60   85.0%    51.7%  100.4%
+thompson          80   83.0%    19.0%   90.7%
+thompson         100   83.0%    19.4%   96.1%
+thompson         120   84.0%    17.4%   88.6%
+thompson         140   82.0%    18.3%   76.0%
+thompson         160   89.0%     8.1%   69.5%
+
+eps_greedy        40   82.0%    26.4%  103.5%
+eps_greedy        60   82.0%    57.2%   99.8%
+eps_greedy        80   83.0%    21.6%   96.3%
+eps_greedy       100   85.0%    12.3%   95.4%
+eps_greedy       120   84.0%    11.5%   89.9%
+eps_greedy       140   84.0%    10.0%   82.4%
+eps_greedy       160   86.0%     9.2%   80.1%
+
+Delta vs random at the final budget (negative regret is better):
+  uncertainty   hit   -3.0 pp   regret  -39.8 pp   p90  -12.7 pp
+  ei            hit   +3.0 pp   regret  -45.3 pp   p90   +4.7 pp
+  thompson      hit   +0.0 pp   regret  -43.3 pp   p90  +15.1 pp
+  eps_greedy    hit   -3.0 pp   regret  -42.2 pp   p90  +25.7 pp
+
+[saved] results_active_learning.csv

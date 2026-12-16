@@ -1,0 +1,23 @@
+labels=200  slow>20us=141  train=140  hold=60  model=huber  profile=x86_avx2  group=None
+
+metric                mean       min       max       bar  pass seeds
+----------------------------------------------------------------------
+p50                   9.1%      7.4%     10.4%       15%     5/5
+p90                  35.5%     26.6%     44.2%       45%     5/5
+p95                  59.7%     45.5%    105.0%       60%     4/5
+within_2x            97.3%     93.3%    100.0%       95%     4/5
+max_class_bias       15.3%      7.1%     25.2%       30%     5/5
+spearman             0.970     0.949     0.988      0.95     4/5
+
+MRE_slow (info)     287.8%     74.0%    697.8%   n_slow=47  (not gated)
+
+Per-class bias (worst seed, classes with >= 5 holdout pts):
+    conv   d=2 im2col  :  +25.2%
+    conv   d=3 direct  :   -9.3%
+    conv   d=2 direct  :   -7.1%
+    conv   d=2 winograd:   +4.3%
+    conv   d=2 xnnpack :   +2.3%
+    conv   d=1 fft     :   -2.0%
+    conv   d=1 direct  :   +0.6%
+
+NOT READY  (4/5 seeds pass every criterion)
