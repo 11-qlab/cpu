@@ -1,0 +1,1 @@
+recommendation: Don't change the model features yet. First establish whether the 400-label dataset passes the six acceptance gates over 100 splits. Then investigate the candidate-level errors responsible for any p95 failures.
