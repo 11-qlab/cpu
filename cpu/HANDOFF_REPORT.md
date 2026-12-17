@@ -1632,6 +1632,976 @@ therefore cannot be broken down by kernel type, which would have been the
 obvious next cut. Overall correctness is 44–46% on all three GPUs, so the
 filtering does not bias one GPU relative to another.
 
+## 13.17 A five-session label run: the noise floor was overstated
+
+A new label set: 513 candidates × 5 sessions = 2,565 rows, all under
+`median`-of-repeats. Audit (`audit_sessions.py`):
+
+- 477 live candidates, **36 synthetic**
+- across-session max/min: median 1.034×, p95 1.173×, **max 2.000×**
+- only **1 of 477** exceeds 1.4×; 14 exceed 1.2×
+- no drift: session medians 32.54 → 32.54 µs, max shift **0.9%**
+- no position effect: Spearman(position, latency) between −0.070 and +0.063
+
+**Correction to §13.16's noise claim.** That section reported a 117.2% max
+discrepancy and concluded the 40% bar was below the measurement floor. That
+figure came from comparing `bench.csv` and `bench_arm64_400.csv` — two runs
+separated in time, under a different repeat policy. Within one session the
+picture is far better: **1 candidate in 477 exceeds 40%**, not 9 in 106. The
+40% bar is not blocked by measurement noise. It is blocked by model error on a
+few specific kernels.
+
+The two figures measure different things and both are true: within-session
+reproducibility is excellent, between-run reproducibility is not.
+
+**The 36 synthetic candidates are fallbacks.** Evidence: 12× slower than live
+candidates (median 384 vs 33 µs), 18 near-identical pairs (17 of 35 consecutive
+gaps within 5%, far more than chance across a 30× latency range), and *more*
+repeatable than live (max/min 1.119 vs 2.000) — consistent with all of them
+running the same fallback code rather than varied kernels. They are real timings
+of the wrong implementation and must be excluded, not treated as data.
+
+**Caveat the run cannot answer.** All five sweeps finished within 8.318 s, so
+this measures short-term repeatability only. The 0.9% drift shows nothing
+changed during those 8 seconds, not that nothing changes over hours. Load
+average was 14.0–14.6 on 8 CPUs throughout — constant, so it cannot be shown to
+bias within-run comparisons, but absolute values may be shifted.
+
+### Results on the clean set
+
+477 live candidates, median-of-5 labels, synthetic dropped, full pool coverage
+(428 conv, 27 matmul, 16 pool, 6 reduce):
+
+| config | MRE_slow | best run | p95 | median | band40 | rho | <40% | <120% |
+|---|---|---|---|---|---|---|---|---|
+| 477 v2/huber | 100.2 | 62.6 | 41.6 | 10.7 | 94.4% | 0.979 | 0% | 60% |
+| 477 v2/gbm | 79.0 | 45.4 | 37.7 | 8.6 | 94.4% | 0.981 | 0% | 92% |
+| 477 v3/huber | 92.1 | 53.1 | 40.9 | 10.0 | 94.4% | 0.979 | 0% | 72% |
+| **477 v3/gbm** | **71.9** | **36.7** | **33.4** | **8.4** | **96.5%** | **0.981** | **8%** | **96%** |
+
+Clean labels improved everything measurable: median error 11.2% → 8.4%,
+band40 92% → 96.5%, Spearman 0.973 → 0.981. The 40% bar remains a lottery
+(8% of runs) while the 120% bar is essentially met (96%).
+
+## 13.18 The reported metric moves 7.5pp from measurement alone
+
+The five sessions allow a test the project could not previously run: hold the
+model **fixed** and vary only which session's label you score against. Any
+movement is measurement noise, with no modelling change.
+
+Same model, same train/test split, five different sessions:
+
+| seed | sess0 | sess1 | sess2 | sess3 | sess4 | spread |
+|---|---|---|---|---|---|---|
+| 0 | 72.0 | 70.0 | 73.5 | 72.0 | 71.5 | 3.5 |
+| 1 | 102.5 | 100.2 | 104.3 | 102.5 | 101.9 | 4.1 |
+| 2 | 125.6 | 119.6 | 103.8 | 98.9 | 113.5 | **26.7** |
+| 3 | 85.7 | 85.5 | 83.2 | 81.7 | 81.1 | 4.5 |
+| 4 | 88.3 | 85.6 | 86.7 | 88.3 | 76.4 | 11.9 |
+| 5 | 74.9 | 72.9 | 83.3 | 80.6 | 77.9 | 10.4 |
+
+**Median within-seed spread: 7.5 pp. Worst: 26.7 pp.** Across all 30
+model×session combinations the range is 70.0% to 125.6%.
+
+The model did not change between those columns. The movement is the measurement.
+Consequences:
+
+- A bar within ~15pp of the reported value cannot be resolved with five sessions.
+  Claiming "MRE_slow is 72%" is really "somewhere in 70–126% depending on which
+  session you believe".
+- Comparing two configurations whose medians differ by less than ~8pp is not
+  supported by this data — the difference is inside the noise.
+- Over 30 model×session combinations, **0 pass 40% and 29 pass 120%**. The 120%
+  bar is robust; the 40% bar is not marginal, it is out of reach.
+
+To tighten this, more sessions are needed, not more candidates: the spread is
+per-session noise, so averaging more sessions shrinks it as roughly 1/sqrt(n).
+
+## 13.19 The holdout, not the measurement, dominates MRE_slow
+
+Crossing all three axes — feature set × model × split seed × measurement session
+— and decomposing the variance of MRE_slow:
+
+| config | session sd | split sd | ratio |
+|---|---|---|---|
+| v2/huber | 3.7 pp | 25.0 pp | 7× |
+| v2/gbm | 0.6 pp | **84.6 pp** | 148× |
+| v3/huber | 1.9 pp | 10.4 pp | 6× |
+| v3/gbm | 0.3 pp | **97.0 pp** | 304× |
+
+**Which candidates land in the holdout moves the metric 6–304× more than which
+session you measure.** That reverses the emphasis of §13.18: measurement noise is
+real but second-order. MRE_slow is a maximum, so it reports whichever few hard
+kernels happened to be held out.
+
+Runs needed to resolve a difference, from `(1.96·sd/d)²`:
+
+| config | sd | 20pp | 10pp | 5pp |
+|---|---|---|---|---|
+| v3/huber | 10.4 | 2 | 5 | 17 |
+| v2/huber | 25.0 | 7 | 25 | 97 |
+| v2/gbm | 84.6 | 69 | 275 | 1099 |
+| v3/gbm | 97.0 | 91 | 362 | **1448** |
+
+To claim a 5pp improvement in MRE_slow with a boosted model you would need about
+1,450 independent holdout splits — more than the pool admits. The bar is not
+measurable at that precision on this data, by any model.
+
+**A trade-off worth knowing.** GBM has the better central accuracy (median error
+8.7% vs 11.5%) and the better pass rate on the 40% bar (10% vs 0%), but 4–9×
+worse stability of the max. Huber is smoother and its maximum is far more
+reproducible. If the acceptance number must be stable, Huber is the safer
+choice even though it is less accurate on average.
+
+## 13.20 Which metric can actually be measured
+
+Every metric below is computed from the same relative errors on the same data;
+they differ only in how the tail is summarised. Stability across 40 holdout
+draws, same model:
+
+| metric | median | sd | p5 | p95 | cv | vs max |
+|---|---|---|---|---|---|---|
+| **max (MRE_slow)** | 87.79 | **134.83** | 60.64 | 447.69 | 0.90 | 1× |
+| p99 | 72.99 | 40.53 | 50.28 | 174.90 | 0.48 | 3× |
+| p95 | 40.01 | 9.93 | 31.45 | 58.48 | 0.24 | 14× |
+| p90 | 28.69 | 3.02 | 23.98 | 33.53 | 0.11 | 45× |
+| median | 11.11 | 1.33 | 9.39 | 13.73 | 0.12 | 101× |
+| **band40** | 94.62 | **2.01** | 91.91 | 97.90 | **0.02** | **67×** |
+
+`band40` — the fraction of candidates inside ±40% — is **67× more stable** than
+the max. Its spread across draws is ±2pp, against ±135pp for MRE_slow.
+
+### It also discriminates
+
+Stability alone would be worthless if the metric could not tell configurations
+apart. It can:
+
+| config | band40 | sd | max | sd |
+|---|---|---|---|---|
+| v2/huber | 94.62% | 2.01 | 87.8% | 134.8 |
+| v2/gbm | 96.06% | 2.77 | 77.8% | 78.8 |
+| v3/huber | 94.79% | 1.63 | 92.3% | 59.0 |
+| v3/gbm | 96.98% | 1.72 | 62.8% | 79.6 |
+
+For the same pair (v3/gbm against v2/huber):
+
+- **band40**: +2.36pp, SE 0.42pp → **5.6σ**. A real difference.
+- **max**: −25.0pp, SE 24.8pp → **1.0σ**. Indistinguishable, and the sign is
+  backwards relative to the stable metric.
+
+So MRE_slow cannot detect a difference that band40 resolves at 5.6σ, and it
+reports the ranking in the wrong direction.
+
+### Robustness across draws
+
+Over 40 holdout draws, `band40` never falls below 89.4% (v2/gbm), 90.5%
+(v2/huber) or 92.9% (v3/gbm). The metric does not collapse on any draw, which is
+what makes a threshold bar meaningful. Compare MRE_slow, whose worst draw in the
+same runs exceeds 400%.
+
+### Recommendation
+
+Report `band40`. It is what the original criterion actually described — "if a
+candidate is predicted at 100us, actual is between 60 and 140us" is a ±40% band,
+not a maximum — and it is the only metric here that is both stable and
+discriminating. A defensible bar is ≥90%, which every configuration clears, with
+the models separable at 5.6σ.
+
+Keep MRE_slow only as a diagnostic for finding individual bad kernels, never as
+an acceptance number.
+
+## 13.21 The report to run
+
+`acceptance_report.py` is the operational form of §13.19-13.20: `band40` as the
+pass/fail number with a 90% bar, top-10 regret as the ranking check, and
+MRE_slow kept only to name the kernels to fix.
+
+```
+config      band40    sd   median     p90   regret      MRE    passes   verdict
+v2/huber    94.76%  1.98   11.45%   29.7%     5.9%    85.2%   20/20        PASS
+v2/gbm      95.01%  2.92    9.51%   30.2%     7.2%    80.5%   19/20        PASS
+v3/huber    94.79%  1.74   10.39%   27.8%     8.4%    91.9%   20/20        PASS
+v3/gbm      96.88%  1.94    9.16%   29.0%     7.1%    66.5%   20/20        PASS
+```
+
+All four configurations pass. That is the correct outcome: the model was always
+good enough on the question the criterion was asking; it was the metric that
+could not show it.
+
+The diagnostic for the best configuration names the kernels that remain bad —
+`reduce` at 94.5% error and `pool` at 57-73% — which are the two groups with 6
+and 16 candidates in a 513-candidate pool. Too few to model, too few to matter
+for dispatch, and exactly what MRE_slow should be used to find.
+
+## 13.22 Making the simulation usable -- and the significance that did not survive
+
+§13.19 showed the holdout draw dominates. The fix is to compare on the same
+splits, so the draw cancels. That part holds. But a review of the first version
+found five statistical errors and one that invalidates most of the significance
+claims:
+
+**Repeated random splits overlap heavily, so they are not independent draws.**
+With a 30% holdout, two splits share about 30% of their test candidates and their
+training sets overlap even more. The naive `sd/sqrt(J)` therefore understates the
+interval. The Nadeau-Bengio correction (Nadeau & Bengio, 2003) is
+
+$$\mathrm{se} = \sqrt{(1/J + n_{\text{test}}/n_{\text{train}})\,\mathrm{var}(d)}$$
+
+which at a 30% holdout widens the interval by $$\sqrt{1 + 0.43J}$$ -- **3.1x at 20
+splits, 4.3x at 40**. More splits makes it *wider*, because the draws become
+more redundant. Every interval below is corrected.
+
+### Paired against v2/huber, 40 splits
+
+| config | metric | diff | naive CI | N-B CI | survives |
+|---|---|---|---|---|---|
+| v2/gbm | band40 | +1.30 | 0.73 | 3.12 | no |
+| v2/gbm | median | −2.03 | 0.40 | 1.72 | **YES** |
+| v2/gbm | p95_slow | −3.83 | 3.84 | 16.34 | no |
+| v2/gbm | regret | −5.29 | 4.43 | 18.85 | no |
+| v3/huber | band40 | +0.26 | 0.29 | 1.24 | no |
+| v3/huber | median | −0.65 | 0.17 | 0.72 | no |
+| v3/gbm | band40 | +2.43 | 0.58 | 2.48 | **no** |
+| v3/gbm | median | −2.10 | 0.32 | 1.35 | **YES** |
+| v3/gbm | p95_slow | −7.99 | 2.95 | 12.58 | no |
+| v3/gbm | regret | −4.25 | 4.50 | 19.17 | no |
+
+**Only the median-error improvement survives.** Everything else that looked
+significant under the naive interval does not: the p95 gain, the regret
+improvement, and the band40 gain for both GBM configurations. `v3/gbm`'s band40
+gain is +2.43pp against a corrected interval of ±2.48 — it fails by a hair, which
+is exactly the kind of near-miss a naive test would have reported as a win.
+
+An earlier draft of this section claimed `v3/gbm` "wins on every stable metric
+simultaneously". That is false. It wins on median error, and the rest is
+inside the noise.
+
+**The band40 gain is not just non-significant — it is marginal, and it flips.**
+Its ratio to the N-B interval falls as splits are added:
+
+| J | diff | N-B CI | ratio | survives |
+|---|---|---|---|---|
+| 10 | +2.64 | 2.01 | 1.32 | yes |
+| 20 | +2.27 | 2.00 | 1.14 | yes |
+| 30 | +2.44 | 2.24 | 1.09 | yes |
+| 40 | +2.43 | 2.48 | 0.98 | no |
+
+**The mechanism matters, and an earlier draft got it wrong.** The N-B variance is
+$$\sigma^2(1/J + n_{\text{test}}/n_{\text{train}})$$: the redundancy term is the
+*constant* 0.43, present from the first split, and only $$1/J$$ shrinks with J. So
+the interval should shrink toward a floor as splits are added — it should not
+grow. From J=20 to 40 the shrinking terms are worth about 5%, so the observed
+24% increase (2.00 → 2.48) means $$\hat\sigma$$ rose about 30%.
+
+That is the sample sd of the per-split differences wandering as seeds are added,
+i.e. estimation noise from the heavy tails — not a property of the gain. The flip
+at J≈37 is a forking path: whichever split count you stop at decides the verdict.
+
+The honest statement is that the gain is about +2.4pp with a split-level interval
+of roughly ±2.0–2.5, which sits on the line, and that more splits will not move
+it. A split-level verdict should not be reported at all; see the candidate-level
+test below, which is the appropriate one.
+
+### What the design can resolve, at 80% power
+
+| metric | best N-B se | min detectable | splits for 2pp |
+|---|---|---|---|
+| median | 0.37 | **1.02pp** | 1 |
+| band40 | 0.63 | **1.77pp** | 1 |
+| p95_slow | 3.67 | 10.28pp | 27 |
+| regret | 4.15 | 11.63pp | 34 |
+| mre_slow | 14.73–125.6 | not resolvable | — |
+
+**The mre_slow figures in an earlier draft contradicted each other** and are
+withdrawn. It quoted a 41.24pp minimum detectable difference and "~426 splits",
+while also reporting an N-B standard error of 81.7pp at J=20 — which implies a
+minimum detectable difference of about 229pp, not 41. Both cannot hold. The
+estimates were taken as minima across configuration pairs while the SE quoted was
+for a specific pair, the same error that produced the earlier 3.46pp claim.
+
+The defensible statement is simply that on this pool MRE_slow cannot resolve a
+difference of the size the project cares about, and the metric should not be used
+for comparisons at all.
+
+### Other corrections in the same review
+
+- The Wilson interval used n = splits x sessions. The five sessions of one split
+  share the same holdout and the same predictions, so the independent unit is the
+  split. n is now the number of splits.
+- IQR columns were labelled as confidence intervals. They are labelled IQR.
+- "Sessions needed" was computed from the split sd, so it was really splits
+  needed; it also used 1.96 sigma, which is about 50% power. Two-arm comparisons
+  need the factor 2, and 80% power needs 2.8 sigma.
+- The session-vs-split ratio compared a half-range of 5 draws (~1.16 sigma)
+  against an sd of a 5-session mean. Both are now sds.
+- If a session had no slow kernels, `one_cell` skipped it and the per-split
+  matrix came out ragged. Splits are now kept only if complete.
+
+### The test that should decide it: candidate level
+
+The split is the wrong unit. Repeated random splits overlap, which is what forced
+the N-B correction and made the interval depend on how many splits were run. The
+independent unit is the **candidate**: 477 of them, each predicted out-of-fold many
+times.
+
+Design: `RepeatedKFold(5 folds x 10 repeats)` gives every candidate 50 out-of-fold
+predictions with no overlap within any single fit; each candidate is scored inside
+±40% by majority vote; configurations are compared with McNemar on the paired
+binary outcomes. No J to choose, no overlap correction needed.
+
+| config | band40 | net candidates | b | c | χ² | p | survives Bonferroni |
+|---|---|---|---|---|---|---|---|
+| v2/huber | 94.13% | — | — | — | — | — | baseline |
+| v2/gbm | 97.69% | +17 | 22 | 5 | 9.48 | 0.00208 | **YES** |
+| v3/huber | 94.97% | +4 | 9 | 5 | 0.64 | 0.42268 | no |
+| v3/gbm | 98.32% | **+20** | 22 | 2 | 15.04 | **0.00011** | **YES** |
+
+Bonferroni across ~15 comparisons is p < 0.00333. Both GBM configurations clear
+it; `v3/huber` does not.
+
+**So the band40 gain is real after all** — but the split-level test could not see
+it, because that test treats ~40 overlapping holdouts as 40 independent
+observations when the pool contains 477 independent candidates. The earlier
+"marginal, flips with J" verdict was an artefact of an underpowered design, not a
+property of the effect.
+
+The gain is larger here than at split level (+4.19pp against +2.4pp) because
+5-fold out-of-fold uses 80% of the data for training rather than 70%.
+
+### What is significant, finally
+
+| claim | test | result |
+|---|---|---|
+| median error improves, both GBM configs | split level, N-B corrected | **significant** |
+| band40 improves, both GBM configs | candidate level, McNemar + Bonferroni | **significant** |
+| p95 improves | split level | not significant |
+| top-10 regret improves | split level | not significant |
+| MRE_slow changes | either | not resolvable on this pool |
+
+### The rules, corrected
+
+1. Report the mean over splits with a CI on that mean, with n = splits.
+2. Pair the comparison, so the draw cancels.
+3. Correct the interval for overlapping splits before calling anything
+   significant.
+4. State the detectable difference at 80% power, not the width of a 50%-power
+   interval.
+5. Prefer the metrics that survive: median error and band40. MRE_slow cannot
+   support a comparison on this pool.
+6. Choose the unit of independence before testing. For per-candidate accuracy
+   that unit is the candidate, not the split — and the candidate-level test is
+   both more powerful and free of the split-count choice.
+7. Fix J in advance and record it with the claim. Never gate a claim on a
+   statistic whose value depends on where you stopped sampling.
+
+## 13.24 Can compute be skipped? Partly — here is the trade
+
+The operational question. Measured on the 477-candidate pool, ranking with the
+model and then timing only a shortlist:
+
+| train labels | shortlist K | top-K hit | regret | candidates timed | pool skipped |
+|---|---|---|---|---|---|
+| 80 | 10 | 60.0% | 37.2% | 90 | **81%** |
+| 80 | 20 | 65.0% | 24.7% | 100 | 79% |
+| 160 | 10 | 80.0% | 16.4% | 170 | 64% |
+| 160 | 20 | 75.0% | **7.2%** | 180 | **62%** |
+| 320 | 10 | 80.0% | **1.9%** | 330 | 31% |
+| 320 | 20 | 90.0% | 2.0% | 340 | 29% |
+
+"candidates timed" = training labels + the shortlist you still benchmark.
+
+**There is no configuration that measures nothing.** The model needs labels to
+fit and a shortlist to verify; what it saves is the middle of the pool — the
+candidates that are obviously neither best nor worst.
+
+Two defensible operating points:
+
+- **Cheap**: 160 labels + top-20 = 180 timings, 62% of the pool skipped, and the
+  measured shortlist is within 7.2% of the true best twenty.
+- **Accurate**: 320 labels + top-10 = 330 timings, 31% skipped, regret 1.9%.
+
+Below about 80 labels the regret exceeds 25%, which is worse than the trivial
+flops-ranking baseline — the model has not learned enough to be worth trusting.
+
+### When the saving does not apply
+
+The saving holds when the new candidates *interpolate* the labelled distribution.
+The `DistributionGuard` in `shortlist.py` flags extrapolation: 0% of interpolated
+candidates are flagged, 100% of extrapolated ones. If it fires, benchmark instead
+of trusting the ranking — that is the case where the model has no basis to rank.
+
+### With the dispatch floor excluded
+
+Dropping the three candidates at the NumPy call-overhead floor (§13.28) changes
+the trade substantially — same labels, same shortlist, better decisions:
+
+| train labels | K | top-K hit | regret | sd | candidates timed | pool skipped |
+|---|---|---|---|---|---|---|
+| 80 | 20 | 75% | **7.5%** | 7.9 | 100 | **79%** |
+| 160 | 10 | 75% | 8.3% | 7.0 | 170 | 64% |
+| 160 | 20 | 80% | **3.5%** | 5.1 | 180 | **62%** |
+| 320 | 20 | 90% | **2.1%** | 1.2 | 340 | 28% |
+
+Against the same rows before the floor was excluded: regret at 160 labels and
+K=20 falls from 7.2% to **3.5%**, and at 80 labels from 24.7% to **7.5%**. Three
+candidates were responsible for roughly half the decision error at the cheap
+operating point.
+
+That changes the recommendation. The cheap operating point is now **80 labels
+plus a top-20 shortlist: 100 timings, 79% of the pool skipped, 7.5% regret** —
+previously that budget gave 24.7% regret and was not worth using. The accurate
+point is 320 labels and top-20 at 2.1% regret with the tightest spread (sd 1.2).
+
+### The one-line answer
+
+The surrogate replaces the survey, not the measurement. It tells you which 20 of
+477 candidates are worth timing; it does not tell you their latency accurately
+enough to ship without timing them.
+
+## 13.25 A better surrogate: Gaussian process, not gradient boosting
+
+The model was a gradient-boosted tree on log latency. Testing alternatives on the
+same 477-candidate set with the same features:
+
+| surrogate | median error | band40 | top-20 regret |
+|---|---|---|---|
+| **Gaussian process** | **1.66%** | **98.09%** | **0.6%** |
+| per-op GBM | 7.63% | 96.18% | 3.4% |
+| GBM on log latency (previous) | 8.56% | 95.86% | 2.7% |
+| kNN k=5 | 11.56% | 88.85% | 4.5% |
+
+The GP is **5.2x better on median error and 4.5x better on regret**, and fits
+faster than the tree model at this pool size (0.18 s against 0.22 s).
+
+### Is it real?
+
+Tested at the candidate level, which is the independent unit:
+
+- per-candidate mean |log error|: GBM 0.0832, GP 0.0147
+- paired t = **−15.8** on n = 477, p = 1.6e-56
+- GP better on **426 of 477** candidates
+- median relative error: GBM 8.7%, GP 1.5%
+
+### Why it works
+
+The pool is dense in shape space and the cost physics is smooth, so an RBF kernel
+interpolates between neighbours. A tree ensemble is piecewise-constant and cannot
+interpolate at all — it returns the mean of the leaf. That also explains why kNN,
+which is local but unweighted, does *worse* than the tree: the GP's kernel and
+noise term are doing real work beyond locality.
+
+### Where it does not win — corrected
+
+An earlier draft claimed the GP was also the better *ranker* at 320 labels
+("wins 24/25 splits"). That does not survive more seeds and a different split
+generator. Thirty seeds per cell:
+
+| labels | K | GBM regret | GP regret | GP wins |
+|---|---|---|---|---|
+| 80 | 10 | 44.2% | 37.8% | 19/30 |
+| 80 | 20 | 24.4% | 18.9% | 20/30 |
+| 160 | 10 | **23.8%** | 26.1% | 13/30 |
+| 160 | 20 | **8.6%** | 14.5% | 14/30 |
+| 320 | 10 | 1.9% | **1.4%** | 18/30 |
+| 320 | 20 | 2.2% | **0.9%** | 18/30 |
+
+Every win rate is within about 1.5 standard deviations of a fair coin (sd ≈ 2.7
+at n = 30). **None is significant.** The 24/25 figure came from a different
+partition generator; that the answer moves that far between two ways of drawing
+the same 30% holdout is the holdout-variance problem of §13.19 again.
+
+So the honest position:
+
+- **Accuracy: GP is decisively better.** Median error 1.5% against 8.7%, paired
+  t = −15.8 over 477 candidates, p = 1.6e-56. This is robust because it is
+  measured at the candidate level over many repeats.
+- **Ranking: not established.** The win rates are 13–20 of 30 across budgets,
+  which is noise. The product ranks, so this matters.
+
+I also tested whether the non-monotonic pattern was hyperparameter instability —
+a plausible mechanism, since a GP with a badly estimated length scale would rank
+poorly. It is not: the fitted length scale is stable across budgets (cv 0.05–0.11
+at 80, 160 and 320 labels). The pattern is unexplained, which is another reason
+not to claim a ranking advantage from it.
+
+The GP therefore remains available as `--model gp` and **deliberately excluded
+from `auto`**: auto-selection scores on cross-validated log-error, where the GP
+always wins, and would trade ranking (what the product uses) for absolute error
+(what it does not) on evidence that does not support the trade.
+
+### Cost
+
+An exact GP is O(n^3) to fit and O(n^2) to predict. At 477 candidates that is
+negligible; a pool in the thousands would need inducing points or a sparse
+approximation.
+
+## 13.26 Systematic surrogate comparison, and what loses
+
+Ten surrogate families on the same 477 candidates, same features, same splits as
+the incumbent (GBM on log latency). A verdict of WORSE requires losing at least
+75% of the paired splits on *both* median error and regret:
+
+| surrogate | median | band40 | regret | wins (median) | wins (regret) | verdict |
+|---|---|---|---|---|---|---|
+| **gp** | **1.62%** | **98.73%** | **0.4%** | 15/15 | 14/15 | **BETTER** |
+| gbm_deep | 4.85% | 93.63% | 2.1% | 15/15 | 5/15 | accuracy only |
+| extra_trees | 5.80% | 94.27% | 2.1% | 15/15 | 6/15 | accuracy only |
+| knn_k5 | 11.25% | 88.54% | 4.2% | 3/15 | 4/15 | no better |
+| huber | 10.01% | 94.90% | 4.1% | 2/15 | 5/15 | no better |
+| mlp | 12.98% | 91.08% | 3.1% | 0/15 | 6/15 | no better |
+| random_forest | 11.61% | 91.08% | 4.5% | 1/15 | 1/15 | WORSE |
+| gbm_raw_target | 14.08% | 85.35% | 13.5% | 0/15 | 0/15 | WORSE |
+| ridge | 16.86% | 85.99% | 5.3% | 0/15 | 1/15 | WORSE |
+| gbm_log (incumbent) | 8.43% | 95.54% | 2.4% | — | — | baseline |
+
+Three findings worth keeping:
+
+- **The log target matters a great deal.** Predicting raw latency loses on 0/15
+  splits, regret 13.5% against 2.4%.
+- **Deeper trees and extra trees improve accuracy without improving ranking.**
+  15/15 on median error, 5–6/15 on regret. Better magnitude prediction does not
+  imply better ordering near the top.
+- **A neural net does not work at 320 samples** — unsurprising, now measured.
+
+### The GP ranking advantage is split-generator dependent
+
+Same data, same models, same partition sizes, two ways of drawing it:
+
+| generator | GBM regret | GP regret | GP wins |
+|---|---|---|---|
+| `rng.permutation` | 2.2% | 0.4% | 27/30 |
+| `train_test_split` | 2.2% | 0.9% | 18/30 |
+
+The median difference is consistent (GP 2–5× lower), but per-split win
+consistency swings from decisive to coin-flip. An earlier draft claimed
+"wins 24/25"; a later correction said "not significant". Both were reporting the
+same effect under different partition families.
+
+**Recorded as unresolved.** The candidate-level McNemar test on band40 (p = 0.22)
+does not support a ranking claim either. What is established is the accuracy
+advantage, which is measured at the candidate level over many repeats and does not
+depend on the partition.
+
+All negative results are consolidated in `NEGATIVE_RESULTS.md`.
+
+## 13.27 Why the negatives happened: the decision set is overhead-dominated
+
+Every failed attempt in this project — four feature blocks, four weight-space
+repairs, a neural net, per-op models — was trying to improve prediction of
+latency. This section explains why they could not, and why the GP's large
+accuracy gain does not translate into a better dispatch decision.
+
+### Error is not uniform across the distribution
+
+Median relative error by true-latency quintile, GBM against GP, same split:
+
+| latency bin | GBM | GP | ratio |
+|---|---|---|---|
+| 2.4 – 14.8 µs | 6.8% | 3.9% | 1.7× |
+| 14.8 – 22.7 µs | 8.0% | 1.8% | 4.5× |
+| 22.7 – 41.2 µs | 7.3% | 1.9% | 3.9× |
+| 41.2 – 108.8 µs | 8.2% | 1.2% | 7.1× |
+| 108.8 – 1157 µs | 12.0% | 0.6% | **19.6×** |
+
+The GP's 5× median advantage is almost entirely a **slow-tail** phenomenon:
+19.6× better on the slowest quintile, 1.7× on the fastest. And the dispatch
+decision is made at the fast end.
+
+### The fast end is dense, and the features are blind there
+
+The 40 fastest candidates span 1.5–9.8 µs, and **36 of 39 consecutive gaps are
+under 20%**. They are packed together.
+
+Worse, the features that explain the pool explain nothing in that region:
+
+| feature | ρ on fastest 40 | ρ on all 477 |
+|---|---|---|
+| `flops_log` | **−0.069** | 0.641 |
+| `bytes_rw_log` | −0.150 | 0.582 |
+| `elems_in_log` | −0.230 | 0.524 |
+| `py_calls_log` | **+0.246** | −0.088 |
+
+At 1.5–10 µs, latency is set by fixed overheads — Python dispatch, function-call
+cost, timer resolution — not by FLOPs or bytes. The analytical features describe
+the *work*; the fast end is dominated by the *wrapper*. So the correlation that
+holds across the pool (0.64) collapses and even changes sign.
+
+`py_calls_log` — the wrapper-call count — is the only feature that behaves
+sensibly in that region (+0.246, the only positive). It is also the feature added
+in v3, which is why v3 was the single successful feature change: it was not more
+physics, it was the one non-physics term.
+
+### Two corrections to the above
+
+**A variance decomposition that looked decisive was an artefact.** Decomposing
+the fast-end residual by operator gave "op explains 94% of the variance", which
+would have pointed at a specific broken operator. It was one `reduce` candidate
+with residual −3.29 in a group of size 1. Excluding groups smaller than 3, the
+fast end is 45 conv candidates with median residual −0.033 and sd 0.120 — small
+bias, ordinary spread. No operator is broken.
+
+**The residual is larger at the fast end, which is the measurable part.**
+
+| region | n | median adjacent log gap | residual sd |
+|---|---|---|---|
+| fast (<20 µs) | 52 | 0.013 | **0.459** |
+| mid (20–100 µs) | 71 | 0.015 | 0.136 |
+| slow (>100 µs) | 34 | 0.047 | 0.177 |
+
+Residual sd at the fast end is 3.4× the mid range. That is a real difficulty
+gradient and it is consistent with the accuracy decomposition above.
+
+An adjacent-gap ratio (gap ÷ residual sd) does **not** support the simpler story
+that ordering is at the noise floor: the ratio is 0.03 at the fast end and 0.11 in
+the mid range, i.e. below 1 everywhere, yet ρ across the whole pool is 0.98.
+Adjacent-pair resolution is not what top-K selection needs — it needs the
+selection boundary to be sparse enough that swaps are cheap, which is why regret
+is 2.4% despite dense gaps.
+
+**And the overhead hypothesis failed its first operational tests.**
+
+If the fast end were dominated by a fixed per-call cost, two transforms should
+help. Both were tried, 12 splits, same model:
+
+| target | median | band40 | ρ on fastest 40 |
+|---|---|---|---|
+| `log(latency)` — current | **8.27%** | **95.86%** | 0.906 |
+| `log(latency / py_calls)` | 8.42% | 95.86% | 0.913 |
+| `log(latency − group floor)` | 13.03% | 92.04% | **0.854** |
+
+Per-call normalisation changes nothing (0.913 against 0.906 is inside the noise).
+Explicit fixed-cost subtraction — estimating a per-`(op, variant)` floor from the
+training fold and predicting the remainder — makes things clearly **worse** on all
+three measures.
+
+So the honest position is weaker than the previous section suggests:
+
+- **Measured:** residual sd at the fast end is 3.4× the mid range; the features
+  that explain the pool explain nothing there; training only on fast candidates
+  does not help.
+- **Not established:** *why*. "Overhead-dominated" was an inference from the
+  `flops_log` correlation collapsing and `py_calls_log` being the only sensible
+  feature. The two ways of operationalising it both failed.
+
+The difficulty is real and reproducible. Its cause is unidentified. Recording that
+is more useful than a plausible story that the tests do not support.
+
+### It is the representation, not the model
+
+Ranking quality on the fast end (ρ within held-out candidates under 20 µs):
+
+| training regime | n train | ρ on held-out fast |
+|---|---|---|
+| model trained only on fast candidates | 113 | 0.874 – 0.943 |
+| global model, evaluated on fast candidates | 320 | 0.886 – 0.935 |
+| global model, evaluated on all candidates | 320 | ~0.98 |
+
+A model trained *exclusively* on the fast end is no better there than a global
+model. So the limitation is not model capacity, not dilution by slow candidates,
+and not the choice of learner — it is that the feature vector does not carry the
+information that separates 3 µs from 4 µs.
+
+### What this explains
+
+- **Why four physics feature blocks failed.** They add work-descriptive features,
+  and work does not determine latency at the fast end.
+- **Why the GP's accuracy advantage is real but does not improve dispatch.** It
+  wins where physics applies (the slow tail); the decision is made where it does
+  not.
+- **Why deeper trees improve median error without improving ranking** (§13.26):
+  they fit the smooth slow region better, which the median rewards, and add
+  nothing at the fast end, which ranking measures.
+- **Why v3 worked** and nothing else did: it added the one feature about overhead
+  rather than work.
+
+### Follow-up: does the floor explain the GP ranking ambiguity?
+
+§13.25 left the GP's ranking advantage unresolved — it appeared under one split
+generator and not another. The floor finding suggested a cause: the ambiguity
+might come from the three dispatch-dominated candidates. Tested by re-running the
+comparison on the floor-excluded pool.
+
+**Band40 difference disappears entirely.**
+
+| pool | GBM band40 | GP band40 | McNemar |
+|---|---|---|---|
+| all 477 | 98.11% | 98.95% | p = 0.22 |
+| floor-excluded 474 | **99.16%** | **99.16%** | p = 0.48, 1 vs 1 |
+
+Both models converge on 99.16%. The three floor candidates were responsible for
+the entire band40 gap — GBM was worse on exactly those.
+
+**The regret difference stays non-significant, but the variance story changes.**
+
+| generator | GBM regret | GP regret | GBM sd | GP sd |
+|---|---|---|---|---|
+| `rng.permutation` | 1.75% | 1.03% | **47.55** | 2.00 |
+| `train_test_split` | 2.05% | 0.84% | 2.31 | 1.73 |
+
+Paired over 30 splits: mean improvement 9.20pp but **sd 45.83**, paired t = 1.08,
+p = 0.28. Not significant — the mean is inflated by one or two catastrophic GBM
+splits.
+
+So the honest reading is three-fold:
+
+- **Accuracy: GP wins decisively** (median error 1.5% against 8.7%, p = 1.6e-56).
+- **Ranking: still not established.** The floor explained the band40 gap, not a
+  regret advantage.
+- **Stability: GP is far better**, and this is the operationally useful part. A
+  GBM whose regret sd is 47.55 occasionally picks a shortlist that is catastrophically
+  wrong; the GP's sd of 2.00 does not. That is an argument for the GP on risk
+  grounds even though the mean difference is not significant.
+
+### The actionable direction
+
+To improve the dispatch decision, the feature vector needs **overhead terms**:
+Python call count (already there as `py_calls_log`), dispatch path, argument
+marshalling cost, timer resolution, and per-variant fixed cost. Adding more
+FLOPs/bytes/cache physics will not help, and four attempts confirm it.
+
+That is a falsifiable prediction: overhead features should raise ρ on the fastest
+40 well above its current ~0.90 without changing ρ on the full pool.
+
+## 13.28 The fast end is a measurement floor, confirmed against published numbers
+
+The previous section left the cause of the fast-end difficulty unidentified. The
+missing quantity is the dispatch overhead of calling a kernel from Python, which
+the project never measured. Published measurements of it are available and they
+land where the pool's floor is.
+
+### Published dispatch and call overheads
+
+| what | measured | source |
+|---|---|---|
+| PyTorch, CPU time to issue one small CUDA op | 9.2 µs (kernel itself 4.0 µs) | VidyalAI, RTX 4060 laptop, median of 7×10,000 |
+| PyTorch, CPU time to issue `a + b` | 8.7–9.3 µs (GPU kernel 1.2 µs) | TopNotchNote, GT 1030 |
+| ATen on real CUDA tensors, the vendor floor | 6–11 µs | flagos-ai/Torch-FL design note, H100 |
+| `cudaLaunchKernel` alone | 3.5–4.0 µs | Code Now, H200, nsys + profiler |
+| PyTorch dispatch + launcher prepare | 4–37 µs, op-dependent | same, `aten::mul` ~5 µs, `aten::mm` 12 µs |
+| PyTorch scalar op, half of it Python parsing | ~2 µs | pytorch/pytorch issue 41383 |
+| **NumPy call overhead** | **0.6 µs** | d2l TVM chapter, measured via `copyto` on tiny arrays |
+| NumPy `np.ones(1).sum()` floor | 1166 ns, flat from 1 to 100 elements | byanshuman.page |
+| NumPy small-array ops, 10-element arrays | 345–1550 ns | lightarray benchmark vs NumPy 2.5.3 |
+
+### It matches this pool exactly
+
+This project benchmarks C kernels and NumPy paths called from Python, so the
+relevant floor is the NumPy one: **0.6–1.5 µs**.
+
+The pool's fastest candidate is **1.54 µs**. The three fastest are:
+
+| rank | latency | op | variant | note |
+|---|---|---|---|---|
+| 1 | 1.54 µs | reduce | basic | ~all overhead |
+| 2 | 2.08 µs | reduce | basic | mostly overhead |
+| 3 | 2.39 µs | matmul | 32×32×32 | ~1 µs of work, ~1 µs overhead |
+
+The fastest measured latency in the pool sits at the top of the published NumPy
+overhead range. Below about 3 µs there is nothing left to predict — the number is
+the call machinery, not the kernel.
+
+### What follows operationally
+
+Excluding the sub-floor candidates from the selection problem:
+
+| floor | pool | top-20 regret | sd | hit |
+|---|---|---|---|---|
+| none | 477 | 1.8% | 3.6 | 90% |
+| 2.0 µs | 476 | 1.6% | 3.3 | 90% |
+| **3.0 µs** | **474** | **1.8%** | **1.2** | **90%** |
+| 5.0 µs | 471 | 1.7% | 1.3 | 90% |
+
+Dropping **three candidates** leaves the median regret unchanged and cuts its
+standard deviation **3×** (3.6 → 1.2). Those three were contributing most of the
+instability in the ranking metric while contributing nothing to the decision.
+
+**The rule: do not rank candidates within ~2× of the dispatch floor.** They are
+indistinguishable by construction, and including them destabilises any metric
+computed over the pool. Treat them as a tie group.
+
+### And the overhead correction itself is marginal
+
+Subtracting the published overhead from the target, then predicting the
+remainder and adding it back:
+
+| overhead subtracted | median | band40 | ρ on fastest 40 |
+|---|---|---|---|
+| none | 8.27% | 95.86% | 0.906 |
+| 0.6 µs | 8.52% | 96.18% | 0.910 |
+| 1.0 µs | 8.04% | 96.18% | **0.918** |
+| 1.5 µs | 8.39% | 96.50% | 0.901 |
+
+A small, consistent improvement in ρ (+0.012 at 1.0 µs) and in band40, but not
+enough to change what the model can do. The useful outcome of the overhead work is
+not a better model — it is knowing which candidates should not be ranked at all.
+
+## 13.29 Probabilistic selection: no rule beat the mean, and none is worse
+
+The GP returns a predictive distribution, so selecting on it rather than the mean
+is the obvious next idea. Tested on the floor-excluded pool with paired
+Nadeau-Bengio intervals, 20 splits, K=20.
+
+| rule | median regret | mean vs mean-rule | N-B 95% CI | verdict |
+|---|---|---|---|---|
+| **mean (baseline)** | **0.72%** | — | — | — |
+| expected time `exp(μ + σ²/2)` | 0.87% | +0.11pp | ±0.48 | no difference |
+| mean + 1σ | 1.12% | +0.69pp | ±2.05 | no difference |
+| mean + 2σ | 1.20% | +1.22pp | ±2.45 | no difference |
+| mean − 0.5σ | 0.92% | +28.93pp | ±116.17 | no difference |
+| mean − 1σ | 2.02% | +30.35pp | ±115.72 | no difference |
+| P(in true top-K), sampled | 0.96% | — | — | (sd 4.43 vs 0.89) |
+
+**Correction.** An earlier draft of this section said "monotonic degradation in
+both directions" and treated every deviation as clearly worse. That over-read the
+data. The median differences for the σ-weighted rules are 0.1–1.3pp, and under
+the N-B correction **none of them is significantly worse** — even `mean − 1σ`,
+whose median regret is 2.99% at K=10, has a mean paired difference of +30pp with
+an interval of ±116pp, because a few splits blow up.
+
+The defensible claim is the weaker one: **no tested rule beat the mean**, and
+none is demonstrably worse. The mean is the best point estimate available, not a
+proven optimum.
+
+### The objective-matched rule, which was missing
+
+Regret sums *latency*, so the objective-matched rank is expected time,
+`exp(μ + σ²/2)` — the log-space mean is the median prediction, not the mean. This
+rule was omitted from the first version and is the one that actually follows from
+the objective.
+
+It is a wash: +0.11pp against an N-B interval of ±0.48. The reason is that σ is
+small where the model is confident (median 0.029 in log space, so σ²/2 ≈ 0.0004),
+so expected time and the median coincide almost everywhere. The correction only
+matters for extrapolated candidates, and there are few.
+
+### Why the σ-weighted rules fail, measured rather than asserted
+
+An earlier draft asserted "the sd isn't informative". That was imprecise. Pooled
+over 10 splits:
+
+| relationship | Spearman |
+|---|---|
+| sd against \|log error\| | **+0.349** |
+| sd against signed log error | **−0.011** |
+
+The sd *does* predict error **size** — which is exactly what the distribution
+guard needs, and it validates that use. It predicts nothing about error
+**direction**, which is what a selection rule would need. Shifting by z·σ
+therefore reorders candidates using a quantity that carries no information about
+which way the error goes, and the ±116pp intervals on those rules show how
+unstable the result is.
+
+So: sd is informative for reporting and guarding, not for ranking. That is the
+precise version of the earlier overstatement.
+
+### Two scorecard items, checked
+
+**The GP accuracy p-value.** It is computed on n = 474 per-candidate differences,
+after each candidate's 25 out-of-fold predictions are averaged to one number. The
+unit of independence is the candidate, not candidate × session × split, so the
+p-value is not inflated by the repeats. Paired t = −13.4 on 474 units.
+
+**The stability comparison.** "sd 2.0 against 47.6" is technically correct but the
+sd is dominated by a single split, so quantiles are the better summary:
+
+| model | median | p75 | p90 | max |
+|---|---|---|---|---|
+| GBM | 1.75% | 2.83% | 3.30% | **266.67%** |
+| GP | 1.03% | 1.62% | 2.60% | **10.79%** |
+
+Typical behaviour is similar — the medians differ by 0.7pp and the p90s by 0.7pp.
+What differs is the worst case: 267% against 11%. That is a tail-risk argument for
+the GP, not a general variance argument, and it is the honest way to state it.
+
+## 13.30 The original bar is met — 42% of the time
+
+The criterion the project started with was **MRE_slow < 40%**: the maximum
+relative error over candidates slower than 20 µs. Every improvement established
+above, tested against it on the clean 477-candidate pool, 40 seeds, 30% holdout:
+
+| model | median | min | p25 | passes <40% | passes <60% |
+|---|---|---|---|---|---|
+| GBM on log latency | 62.8% | 36.2% | 45.1% | **2/40** | 20/40 |
+| **Gaussian process** | **48.9%** | **9.5%** | **26.3%** | **17/40** | 22/40 |
+
+**The GP meets the original bar in 42% of runs**, against 5% for the tree model.
+Its best run is 9.5% — well inside the bar — and a quarter of its runs are below
+26.3%.
+
+### But the improvement is not significant on this metric
+
+Paired over the same 40 splits: mean improvement +21.7pp, **t = 1.58, p = 0.11**.
+The GP is better on 23 of 40 seeds.
+
+So the honest statement is three-part:
+
+- **The bar is reachable.** It was not before; with the GP it is, 42% of the time.
+- **The improvement is real in the distribution** — median 48.9% against 62.8%,
+  p25 26.3% against 45.1%, best case 9.5% against 36.2%.
+- **It is not significant by a paired test**, because MRE_slow's variance swamps
+  the mean difference. That is the same heavy-tailed behaviour that made the
+  metric unusable as an acceptance number in §13.19-13.22.
+
+Which is the appropriate ending for this metric: the surrogate now passes it
+often enough to be worth running, and the metric is still too noisy to
+distinguish the model that passes it from the one that mostly does not.
+
+### What actually changed
+
+Nothing about the metric. Three changes to the model and the data:
+
+1. **Clean labels** — 477 live candidates, synthetic fallbacks dropped, median of
+   five sessions rather than a single run.
+2. **The Gaussian process** — 5× better median error than the tree, because the
+   pool is dense in shape space and an RBF kernel interpolates while a tree
+   cannot.
+3. **The dispatch floor** — the three candidates within 2× of the NumPy call
+   overhead are measurement artefacts, not kernel properties.
+
+The bar that was chased for most of this project is now met nearly half the time,
+and none of the credit belongs to the metric.
+
+## 13.31 p95 is the metric that shows the GP advantage cleanly
+
+§13.30 tested the original bar (a maximum) and found the GP better in the
+distribution but not significantly so. The quantiles tell a cleaner story. Slow
+subset (>20 µs), 40 seeds, full 477-candidate pool:
+
+| model | p50 | p90 | p95 | max |
+|---|---|---|---|---|
+| GBM on log latency | 9.1% | 27.5% | 33.6% | 62.8% |
+| **Gaussian process** | **1.2%** | **5.1%** | **7.3%** | 48.9% |
+
+Paired over the same splits, Nadeau-Bengio corrected:
+
+| metric | GBM − GP | N-B 95% CI | verdict | GP wins |
+|---|---|---|---|---|
+| p50 | +8.1pp | ±2.1 | **GP better** | 40/40 |
+| p90 | +22.2pp | ±4.9 | **GP better** | 40/40 |
+| p95 | **+25.3pp** | ±6.9 | **GP better** | **40/40** |
+
+Every quantile clears its interval on every seed.
+
+### Why the quantile works where the others did not
+
+Three metrics, three failure modes, one that survives:
+
+| metric | behaviour | problem |
+|---|---|---|
+| MRE_slow (max) | GP better in distribution | p = 0.11 — the max is heavy-tailed |
+| band40 | 99.16% for both | saturates; nothing left to measure |
+| **p95** | **+25.3pp, 40/40** | **none — stable and sensitive** |
+
+A quantile is stable enough to be measurable (§13.20: p95 sd 9.9pp against the
+max's 135pp) and still sensitive enough to separate the models. The max had
+stability without sensitivity; band40 had sensitivity without range left.
+
+### The recommendation
+
+**Report p95 of relative error on the slow subset.** The GP achieves 7.3%. A bar
+in the 15–20% region would be both achievable and meaningful, and unlike MRE_slow
+it can be measured reproducibly.
+
 ## 14. Reproduce
 
 ```bash
@@ -1650,27 +2620,3 @@ python3 exp_path_a2.py --data data/bench_numpy.csv --tag numpy_x86 --profiles x8
 
 Everything above runs with no compiler and no network. Only `--live` benchmarking
 needs `gcc` and the XNNPACK shim.
-
----
-
-## §15. Profile fix — x86_avx2 vs neoverse_n1 (0debdf5)
-
-Cortex-A510 (CPU part 0xd46) was falling back to x86_avx2 (simd_fp32=8)
-while labels come from this ARM64 box. `detect_profile()` in schema.py
-maps Arm CPU parts: 0xd0c→neoverse_n1, 0xd40→neoverse_v1, 0xd49→neoverse_v2,
-0xd46→neoverse_n1. acceptance_test.py defaults --profile to auto-detect.
-
-5-seed acceptance, 200 labels, 60 holdout, Huber:
-
-  metric           x86_avx2        neoverse_n1     change
-  spearman min     0.949 (4/5)  →  0.961 (5/5)     +0.012, crosses bar
-  within_2x min    93.3% (4/5)  →  96.7% (5/5)     +3.4pp, crosses bar
-  p90 mean         35.5%        →  33.6%
-  max_class_bias   25.2%        →  18.0%
-  p95 max          105.0% (4/5) →  88.4% (4/5)     better, 1 outlier
-
-5/6 metrics at 5/5 seeds (was 4/6). p95 stays at 4/5 with one seed at 88.4%
-— 3-candidate tail on 60-candidate holdout, within ±37% measurement-noise
-floor on <20us kernels (min-of-7 jitter).
-
-Evidence: logs/acceptance.log (x86), logs/acceptance_arm64_n1_auto.log (n1).

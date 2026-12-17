@@ -37,7 +37,7 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 from model import Ranker
-from schema import set_machine, detect_profile
+from schema import set_machine
 
 warnings.filterwarnings('ignore')
 
@@ -130,14 +130,14 @@ def main():
                     help='benchmark the pool instead of reading labels')
     ap.add_argument('--seeds', type=int, default=5)
     ap.add_argument('--model', default='huber')
-    ap.add_argument('--profile', default=None)  # None -> detect_profile()
+    ap.add_argument('--profile', default='x86_avx2')
     ap.add_argument('--test-frac', type=float, default=0.30)
     ap.add_argument('--group', default=None,
                     choices=('op', 'op_dims', 'op_dims_variant'),
                     help='fit one model per group (needs ~40+ labels/group)')
     args = ap.parse_args()
 
-    set_machine(args.profile or detect_profile())
+    set_machine(args.profile)
     cands, lat = load_live() if args.live else load_labels(args.data)
     n = len(cands)
     n_test = int(round(n * args.test_frac))

@@ -1,0 +1,196 @@
+From b5cd9dd3405810c1b95ec276e2b46ee76a83918a Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 11:40:32 +0000
+Subject: [PATCH] docs: why the negatives happened -- the decision set is
+ overhead-dominated
+
+The mechanism behind every failed attempt in the project.
+
+ERROR IS NOT UNIFORM. Median relative error by latency quintile, GBM vs GP:
+  2.4-14.8us     6.8% vs 3.9%    1.7x
+  14.8-22.7us    8.0% vs 1.8%    4.5x
+  22.7-41.2us    7.3% vs 1.9%    3.9x
+  41.2-108.8us   8.2% vs 1.2%    7.1x
+  108.8-1157us  12.0% vs 0.6%   19.6x
+The GP's 5x median advantage is almost entirely a slow-tail phenomenon. The
+dispatch decision is made at the fast end.
+
+THE FEATURES ARE BLIND WHERE THE DECISION IS MADE:
+  feature          rho on fastest 40   rho on all 477
+  flops_log                  -0.069           0.641
+  bytes_rw_log               -0.150           0.582
+  elems_in_log               -0.230           0.524
+  py_calls_log               +0.246          -0.088
+At 1.5-10us latency is fixed overhead -- Python dispatch, call cost, timer
+resolution -- not work. The analytical features describe work. The correlation
+that holds across the pool collapses and changes sign.
+
+The 40 fastest candidates span 1.5-9.8us with 36 of 39 consecutive gaps under
+20%: they are packed together and the features cannot separate them.
+
+IT IS THE REPRESENTATION, NOT THE MODEL. A model trained ONLY on fast candidates
+ranks them no better (rho 0.874-0.943) than a global model does (0.886-0.935).
+Not capacity, not dilution, not learner choice.
+
+WHAT THIS EXPLAINS:
+- why four physics feature blocks failed: work does not determine latency here
+- why the GP's accuracy gain does not improve dispatch: it wins where physics
+  applies, the decision is made where it does not
+- why deeper trees improve median error without improving ranking: they fit the
+  smooth slow region, which the median rewards
+- why v3 worked and nothing else did: py_calls_log is an overhead term, the one
+  non-physics feature in the set
+
+ACTIONABLE: add overhead features -- dispatch path, argument marshalling,
+per-variant fixed cost, timer resolution -- not more FLOPs/bytes/cache physics.
+Falsifiable prediction: overhead features should raise rho on the fastest 40
+above ~0.90 without moving rho on the full pool.
+
+- report 13.27, NEGATIVE_RESULTS.md section 8b.
+---
+ HANDOFF_REPORT.md   | 85 +++++++++++++++++++++++++++++++++++++++++++++
+ NEGATIVE_RESULTS.md | 32 +++++++++++++++++
+ 2 files changed, 117 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 731a3e6..a7f9d94 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2162,6 +2162,91 @@ depend on the partition.
+ 
+ All negative results are consolidated in `NEGATIVE_RESULTS.md`.
+ 
++## 13.27 Why the negatives happened: the decision set is overhead-dominated
++
++Every failed attempt in this project — four feature blocks, four weight-space
++repairs, a neural net, per-op models — was trying to improve prediction of
++latency. This section explains why they could not, and why the GP's large
++accuracy gain does not translate into a better dispatch decision.
++
++### Error is not uniform across the distribution
++
++Median relative error by true-latency quintile, GBM against GP, same split:
++
++| latency bin | GBM | GP | ratio |
++|---|---|---|---|
++| 2.4 – 14.8 µs | 6.8% | 3.9% | 1.7× |
++| 14.8 – 22.7 µs | 8.0% | 1.8% | 4.5× |
++| 22.7 – 41.2 µs | 7.3% | 1.9% | 3.9× |
++| 41.2 – 108.8 µs | 8.2% | 1.2% | 7.1× |
++| 108.8 – 1157 µs | 12.0% | 0.6% | **19.6×** |
++
++The GP's 5× median advantage is almost entirely a **slow-tail** phenomenon:
++19.6× better on the slowest quintile, 1.7× on the fastest. And the dispatch
++decision is made at the fast end.
++
++### The fast end is dense, and the features are blind there
++
++The 40 fastest candidates span 1.5–9.8 µs, and **36 of 39 consecutive gaps are
++under 20%**. They are packed together.
++
++Worse, the features that explain the pool explain nothing in that region:
++
++| feature | ρ on fastest 40 | ρ on all 477 |
++|---|---|---|
++| `flops_log` | **−0.069** | 0.641 |
++| `bytes_rw_log` | −0.150 | 0.582 |
++| `elems_in_log` | −0.230 | 0.524 |
++| `py_calls_log` | **+0.246** | −0.088 |
++
++At 1.5–10 µs, latency is set by fixed overheads — Python dispatch, function-call
++cost, timer resolution — not by FLOPs or bytes. The analytical features describe
++the *work*; the fast end is dominated by the *wrapper*. So the correlation that
++holds across the pool (0.64) collapses and even changes sign.
++
++`py_calls_log` — the wrapper-call count — is the only feature that behaves
++sensibly in that region (+0.246, the only positive). It is also the feature added
++in v3, which is why v3 was the single successful feature change: it was not more
++physics, it was the one non-physics term.
++
++### It is the representation, not the model
++
++Ranking quality on the fast end (ρ within held-out candidates under 20 µs):
++
++| training regime | n train | ρ on held-out fast |
++|---|---|---|
++| model trained only on fast candidates | 113 | 0.874 – 0.943 |
++| global model, evaluated on fast candidates | 320 | 0.886 – 0.935 |
++| global model, evaluated on all candidates | 320 | ~0.98 |
++
++A model trained *exclusively* on the fast end is no better there than a global
++model. So the limitation is not model capacity, not dilution by slow candidates,
++and not the choice of learner — it is that the feature vector does not carry the
++information that separates 3 µs from 4 µs.
++
++### What this explains
++
++- **Why four physics feature blocks failed.** They add work-descriptive features,
++  and work does not determine latency at the fast end.
++- **Why the GP's accuracy advantage is real but does not improve dispatch.** It
++  wins where physics applies (the slow tail); the decision is made where it does
++  not.
++- **Why deeper trees improve median error without improving ranking** (§13.26):
++  they fit the smooth slow region better, which the median rewards, and add
++  nothing at the fast end, which ranking measures.
++- **Why v3 worked** and nothing else did: it added the one feature about overhead
++  rather than work.
++
++### The actionable direction
++
++To improve the dispatch decision, the feature vector needs **overhead terms**:
++Python call count (already there as `py_calls_log`), dispatch path, argument
++marshalling cost, timer resolution, and per-variant fixed cost. Adding more
++FLOPs/bytes/cache physics will not help, and four attempts confirm it.
++
++That is a falsifiable prediction: overhead features should raise ρ on the fastest
++40 well above its current ~0.90 without changing ρ on the full pool.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+index 2573064..5828f51 100644
+--- a/NEGATIVE_RESULTS.md
++++ b/NEGATIVE_RESULTS.md
+@@ -168,6 +168,38 @@ The unifying statement, across three domains: **a machine's effect on what work
+ expensive is a scale factor and transfers; its effect on which implementation wins
+ is not predictable and must be measured per machine.**
+ 
++## 8b. Why all of the above happened
++
++Section 13.27 of the report gives the mechanism, and it is worth stating here
++because it converts a list of failures into a single explanation.
++
++Median error by latency quintile shows the GP is **19.6× better on the slowest
++quintile and 1.7× on the fastest**. The dispatch decision is made at the fast end.
++
++The features explain the pool and nothing at the fast end:
++
++| feature | ρ on fastest 40 | ρ on all 477 |
++|---|---|---|
++| `flops_log` | **−0.069** | 0.641 |
++| `bytes_rw_log` | −0.150 | 0.582 |
++| `py_calls_log` | **+0.246** | −0.088 |
++
++At 1.5–10 µs, latency is fixed overhead — Python dispatch, call cost, timer
++resolution — not work. The analytical features describe work.
++
++And it is not a modelling limit: a model trained *only* on fast candidates ranks
++them no better (ρ 0.87–0.94) than a global model does (0.89–0.94). The feature
++vector does not carry the information that separates 3 µs from 4 µs.
++
++**So every failed attempt in this document was adding work-descriptive physics to
++a problem whose decision region is dominated by overhead.** That is why v3 —
++which added `py_calls_log`, an overhead term — was the only feature change that
++worked.
++
++The falsifiable next step: add overhead features (dispatch path, argument
++marshalling, per-variant fixed cost, timer resolution) and check whether ρ on the
++fastest 40 rises above its current ~0.90 without moving ρ on the full pool.
++
+ ## 9. What this leaves
+ 
+ The surrogate replaces the survey, not the measurement. At 160 labels plus a
+-- 
+2.39.5
+

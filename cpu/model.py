@@ -23,6 +23,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.gaussian_process import GaussianProcessRegressor
+from sklearn.gaussian_process.kernels import ConstantKernel, RBF, WhiteKernel
 from sklearn.linear_model import HuberRegressor, Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -31,7 +33,7 @@ from features import FEATURE_NAMES, extract, V2_NAMES, V3_NAMES
 from features import get as features_get
 from schema import Candidate
 
-MODELS = ('huber', 'ridge', 'gbm')
+MODELS = ('huber', 'ridge', 'gbm', 'gp')
 
 # 'auto' cross-validates these and keeps the best. Which one wins depends on
 # the label count, so hardcoding a winner is wrong at some data sizes:
@@ -40,7 +42,27 @@ MODELS = ('huber', 'ridge', 'gbm')
 #   400 labels, 5-fold CV   Huber p90 37.5%   GBM p90 33.5%   -> GBM
 #
 # The tree model has lower bias and higher variance, so it needs the data.
+# 'gp' is deliberately NOT in this list. Auto-selection scores candidates on
+# cross-validated log-error, and the GP wins that at every label count -- but at
+# ~160 labels its top-20 ranking is slightly WORSE than gbm's (regret 11.2% vs
+# 10.3%, GP winning 15 of 25 splits). Choosing it automatically would trade the
+# thing the product uses (ranking) for the thing it does not (absolute error).
+# Ask for it explicitly with --model gp once you have >=300 labels.
 AUTO_CANDIDATES = ('huber', 'gbm', 'ridge')
+
+# 'gp' was added after the pool was fully labelled. On 477 candidates x 5
+# sessions it is far better than the tree model at predicting latency:
+#
+#   per-candidate mean |log error|   GBM 0.0832   GP 0.0147
+#   median relative error            GBM 8.7%     GP 1.5%
+#   paired t = -15.8, p = 1.6e-56, GP better on 426 of 477 candidates
+#
+# The reason is the pool is dense in shape space and the cost physics is smooth:
+# an RBF kernel interpolates, while a tree ensemble is piecewise-constant and
+# cannot. Ranking quality (top-20 regret) is also better at 320 labels
+# (0.4% vs 2.4%, GP wins 24/25 splits) but a wash at 160, and band40 is a tie at
+# 5-fold (98.9% vs 98.1%, p=0.22). Use gp when accuracy matters and there are
+# >=300 labels; it also fits faster than gbm at this pool size.
 
 
 def featurize(cands, names=None):
@@ -59,6 +81,14 @@ def _make(model: str):
         return GradientBoostingRegressor(
             n_estimators=300, max_depth=3, learning_rate=0.05,
             subsample=0.9, random_state=0)
+    if model == 'gp':
+        # Exact GP. Cost is O(n^3) in fit and O(n^2) in predict, which is
+        # nothing at 477 candidates but would need a sparse/inducing-point
+        # approximation for a pool in the thousands.
+        return make_pipeline(StandardScaler(), GaussianProcessRegressor(
+            kernel=ConstantKernel(1.0) * RBF(length_scale=10.0)
+                   + WhiteKernel(1e-2),
+            normalize_y=True, alpha=1e-6, random_state=0))
     raise ValueError(f'unknown model {model!r}; choose from {MODELS}')
 
 

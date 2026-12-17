@@ -1,0 +1,91 @@
+From 10956af70c4b5424b9b2313087a96e46a4a5cb31 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 10:53:45 +0000
+Subject: [PATCH] docs: the operational trade -- how much benchmarking can be
+ skipped
+
+Measured on the 477-candidate pool: rank with the model, time only a shortlist.
+
+  train labels  K   top-K hit  regret  timed  pool skipped
+           80   10      60.0%   37.2%     90           81%
+           80   20      65.0%   24.7%    100           79%
+          160   10      80.0%   16.4%    170           64%
+          160   20      75.0%    7.2%    180           62%
+          320   10      80.0%    1.9%    330           31%
+          320   20      90.0%    2.0%    340           29%
+
+No configuration measures nothing: the model needs labels to fit and a shortlist
+to verify. What it saves is the middle of the pool.
+
+Two defensible operating points:
+  cheap     160 labels + top-20 = 180 timings, 62% skipped, 7.2% regret
+  accurate  320 labels + top-10 = 330 timings, 31% skipped, 1.9% regret
+
+Below ~80 labels the regret exceeds 25%, worse than the trivial flops-ranking
+baseline.
+
+The saving holds only when new candidates interpolate the labelled distribution.
+DistributionGuard flags 0% of interpolated and 100% of extrapolated candidates;
+when it fires, benchmark instead of trusting the ranking.
+
+- report 13.24.
+---
+ HANDOFF_REPORT.md | 42 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 6ff4b27..2bc535d 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1994,6 +1994,48 @@ The gain is larger here than at split level (+4.19pp against +2.4pp) because
+ 7. Fix J in advance and record it with the claim. Never gate a claim on a
+    statistic whose value depends on where you stopped sampling.
+ 
++## 13.24 Can compute be skipped? Partly — here is the trade
++
++The operational question. Measured on the 477-candidate pool, ranking with the
++model and then timing only a shortlist:
++
++| train labels | shortlist K | top-K hit | regret | candidates timed | pool skipped |
++|---|---|---|---|---|---|
++| 80 | 10 | 60.0% | 37.2% | 90 | **81%** |
++| 80 | 20 | 65.0% | 24.7% | 100 | 79% |
++| 160 | 10 | 80.0% | 16.4% | 170 | 64% |
++| 160 | 20 | 75.0% | **7.2%** | 180 | **62%** |
++| 320 | 10 | 80.0% | **1.9%** | 330 | 31% |
++| 320 | 20 | 90.0% | 2.0% | 340 | 29% |
++
++"candidates timed" = training labels + the shortlist you still benchmark.
++
++**There is no configuration that measures nothing.** The model needs labels to
++fit and a shortlist to verify; what it saves is the middle of the pool — the
++candidates that are obviously neither best nor worst.
++
++Two defensible operating points:
++
++- **Cheap**: 160 labels + top-20 = 180 timings, 62% of the pool skipped, and the
++  measured shortlist is within 7.2% of the true best twenty.
++- **Accurate**: 320 labels + top-10 = 330 timings, 31% skipped, regret 1.9%.
++
++Below about 80 labels the regret exceeds 25%, which is worse than the trivial
++flops-ranking baseline — the model has not learned enough to be worth trusting.
++
++### When the saving does not apply
++
++The saving holds when the new candidates *interpolate* the labelled distribution.
++The `DistributionGuard` in `shortlist.py` flags extrapolation: 0% of interpolated
++candidates are flagged, 100% of extrapolated ones. If it fires, benchmark instead
++of trusting the ranking — that is the case where the model has no basis to rank.
++
++### The one-line answer
++
++The surrogate replaces the survey, not the measurement. It tells you which 20 of
++477 candidates are worth timing; it does not tell you their latency accurately
++enough to ship without timing them.
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+

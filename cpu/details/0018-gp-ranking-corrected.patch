@@ -1,0 +1,106 @@
+From ba72ebeb23073f162b421f97493ac6422ba5a4a1 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 11:10:00 +0000
+Subject: [PATCH] fix: the GP ranking advantage does not survive more seeds
+
+An earlier commit claimed the Gaussian process was also the better ranker at 320
+labels (top-20 regret 0.4% vs 2.4%, 'wins 24/25 splits'). That does not hold.
+
+Thirty seeds per cell, and a different partition generator:
+
+  labels  K   GBM regret  GP regret  GP wins
+      80  10       44.2%      37.8%    19/30
+      80  20       24.4%      18.9%    20/30
+     160  10       23.8%      26.1%    13/30
+     160  20        8.6%      14.5%    14/30
+     320  10        1.9%       1.4%    18/30
+     320  20        2.2%       0.9%    18/30
+
+Every win rate is within ~1.5 sd of a fair coin (sd 2.7 at n=30). None is
+significant. The 24/25 figure came from a different split generator; the answer
+moving that far between two ways of drawing the same 30% holdout is the holdout
+variance of 13.19 again.
+
+What stands:
+  accuracy   GP decisively better -- median error 1.5% vs 8.7%, paired t=-15.8
+             over 477 candidates, p=1.6e-56. Robust: measured at candidate level
+             over many repeats.
+  ranking    not established. Win rates 13-20 of 30 across budgets = noise.
+
+Tested the obvious mechanism for the non-monotonic pattern -- GP hyperparameter
+instability -- and ruled it out: the fitted length scale is stable across budgets
+(cv 0.05-0.11 at 80/160/320 labels). The pattern is unexplained, which is another
+reason not to claim a ranking advantage from it.
+
+So the GP is the better predictor and not demonstrably the better ranker. It
+stays as --model gp and stays out of AUTO_CANDIDATES, now for a better reason:
+the trade it would make is not supported by the evidence.
+
+- report 13.25 corrected.
+---
+ HANDOFF_REPORT.md | 46 +++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 35 insertions(+), 11 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index a35e3cf..4419683 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2068,20 +2068,44 @@ interpolate at all — it returns the mean of the leaf. That also explains why k
+ which is local but unweighted, does *worse* than the tree: the GP's kernel and
+ noise term are doing real work beyond locality.
+ 
+-### Where it does not win
++### Where it does not win — corrected
+ 
+-| labels | metric | GBM | GP | verdict |
+-|---|---|---|---|---|
+-| 320 | regret | 2.4% | **0.4%** | GP wins 24/25 splits |
+-| 160 | regret | **10.3%** | 11.2% | GP wins 15/25 — a wash |
+-| 5-fold | band40 | 98.11% | 98.95% | p = 0.22, not significant |
++An earlier draft claimed the GP was also the better *ranker* at 320 labels
++("wins 24/25 splits"). That does not survive more seeds and a different split
++generator. Thirty seeds per cell:
+ 
+-So the GP is the better model for accuracy at any budget, and the better ranker
+-once there are ~300 labels. At 160 labels its ranking is no better and slightly
+-worse, which is why it is available as `--model gp` but **deliberately excluded
++| labels | K | GBM regret | GP regret | GP wins |
++|---|---|---|---|---|
++| 80 | 10 | 44.2% | 37.8% | 19/30 |
++| 80 | 20 | 24.4% | 18.9% | 20/30 |
++| 160 | 10 | **23.8%** | 26.1% | 13/30 |
++| 160 | 20 | **8.6%** | 14.5% | 14/30 |
++| 320 | 10 | 1.9% | **1.4%** | 18/30 |
++| 320 | 20 | 2.2% | **0.9%** | 18/30 |
++
++Every win rate is within about 1.5 standard deviations of a fair coin (sd ≈ 2.7
++at n = 30). **None is significant.** The 24/25 figure came from a different
++partition generator; that the answer moves that far between two ways of drawing
++the same 30% holdout is the holdout-variance problem of §13.19 again.
++
++So the honest position:
++
++- **Accuracy: GP is decisively better.** Median error 1.5% against 8.7%, paired
++  t = −15.8 over 477 candidates, p = 1.6e-56. This is robust because it is
++  measured at the candidate level over many repeats.
++- **Ranking: not established.** The win rates are 13–20 of 30 across budgets,
++  which is noise. The product ranks, so this matters.
++
++I also tested whether the non-monotonic pattern was hyperparameter instability —
++a plausible mechanism, since a GP with a badly estimated length scale would rank
++poorly. It is not: the fitted length scale is stable across budgets (cv 0.05–0.11
++at 80, 160 and 320 labels). The pattern is unexplained, which is another reason
++not to claim a ranking advantage from it.
++
++The GP therefore remains available as `--model gp` and **deliberately excluded
+ from `auto`**: auto-selection scores on cross-validated log-error, where the GP
+-always wins, and would therefore trade the thing the product uses (ranking) for
+-the thing it does not (absolute latency).
++always wins, and would trade ranking (what the product uses) for absolute error
++(what it does not) on evidence that does not support the trade.
+ 
+ ### Cost
+ 
+-- 
+2.39.5
+

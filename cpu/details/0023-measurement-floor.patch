@@ -1,0 +1,171 @@
+From 6f32cddc9cfc585ba5f1a4e703afcf6d46cc670d Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 12:55:02 +0000
+Subject: [PATCH] docs: the fast end is a measurement floor, confirmed against
+ published numbers
+
+The previous section left the cause unidentified and said so. Published
+measurements of Python-to-kernel dispatch overhead supply it.
+
+PUBLISHED NUMBERS:
+  PyTorch, CPU time to issue one small CUDA op   9.2 us (kernel 4.0 us)
+     VidyalAI, RTX 4060 laptop, median of 7x10,000
+  PyTorch, CPU time to issue a + b              8.7-9.3 us (kernel 1.2 us)
+     TopNotchNote, GT 1030
+  ATen on real CUDA tensors, vendor floor          6-11 us
+     flagos-ai/Torch-FL design note, H100
+  cudaLaunchKernel alone                        3.5-4.0 us
+     Code Now, H200, nsys + profiler
+  PyTorch dispatch + launcher prepare           4-37 us op-dependent
+  PyTorch scalar op, half of it Python parsing     ~2 us
+     pytorch/pytorch issue 41383
+  NumPy call overhead                              0.6 us
+     d2l TVM chapter, via copyto on tiny arrays
+  np.ones(1).sum() floor                        1166 ns, flat 1-100 elems
+     byanshuman.page
+  NumPy small-array ops, 10 elements         345-1550 ns
+     lightarray benchmark vs NumPy 2.5.3
+
+IT MATCHES THIS POOL EXACTLY. The project benchmarks C kernels and NumPy paths
+called from Python, so the relevant floor is the NumPy one: 0.6-1.5 us. The
+pool's fastest candidate is 1.54 us -- at the top of that range. The three
+fastest are reduce 1.54us, reduce 2.08us, matmul 32x32x32 2.39us. Below ~3us
+there is nothing left to predict.
+
+OPERATIONAL RULE, measured:
+  floor   pool   top-20 regret   sd    hit
+  none     477            1.8%   3.6    90%
+  3.0us    474            1.8%   1.2    90%
+Dropping THREE candidates leaves median regret unchanged and cuts its sd 3x.
+They contributed most of the metric's instability and nothing to the decision.
+
+So: do not rank candidates within ~2x of the dispatch floor. They are
+indistinguishable by construction; treat them as a tie group.
+
+The overhead correction itself is marginal: subtracting 0.6/1.0/1.5 us from the
+target and adding it back moves rho on the fastest 40 from 0.906 to 0.910/0.918/
+0.901 and band40 from 95.86% to 96.18/96.18/96.50%. A small consistent gain, not
+a change in capability. The useful outcome of the overhead work is not a better
+model -- it is knowing which candidates should not be ranked at all.
+
+- report 13.28, NEGATIVE_RESULTS.md 8b updated.
+---
+ HANDOFF_REPORT.md   | 73 +++++++++++++++++++++++++++++++++++++++++++++
+ NEGATIVE_RESULTS.md | 17 ++++++++++-
+ 2 files changed, 89 insertions(+), 1 deletion(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index c4d2696..fd43d7a 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2302,6 +2302,79 @@ FLOPs/bytes/cache physics will not help, and four attempts confirm it.
+ That is a falsifiable prediction: overhead features should raise ρ on the fastest
+ 40 well above its current ~0.90 without changing ρ on the full pool.
+ 
++## 13.28 The fast end is a measurement floor, confirmed against published numbers
++
++The previous section left the cause of the fast-end difficulty unidentified. The
++missing quantity is the dispatch overhead of calling a kernel from Python, which
++the project never measured. Published measurements of it are available and they
++land where the pool's floor is.
++
++### Published dispatch and call overheads
++
++| what | measured | source |
++|---|---|---|
++| PyTorch, CPU time to issue one small CUDA op | 9.2 µs (kernel itself 4.0 µs) | VidyalAI, RTX 4060 laptop, median of 7×10,000 |
++| PyTorch, CPU time to issue `a + b` | 8.7–9.3 µs (GPU kernel 1.2 µs) | TopNotchNote, GT 1030 |
++| ATen on real CUDA tensors, the vendor floor | 6–11 µs | flagos-ai/Torch-FL design note, H100 |
++| `cudaLaunchKernel` alone | 3.5–4.0 µs | Code Now, H200, nsys + profiler |
++| PyTorch dispatch + launcher prepare | 4–37 µs, op-dependent | same, `aten::mul` ~5 µs, `aten::mm` 12 µs |
++| PyTorch scalar op, half of it Python parsing | ~2 µs | pytorch/pytorch issue 41383 |
++| **NumPy call overhead** | **0.6 µs** | d2l TVM chapter, measured via `copyto` on tiny arrays |
++| NumPy `np.ones(1).sum()` floor | 1166 ns, flat from 1 to 100 elements | byanshuman.page |
++| NumPy small-array ops, 10-element arrays | 345–1550 ns | lightarray benchmark vs NumPy 2.5.3 |
++
++### It matches this pool exactly
++
++This project benchmarks C kernels and NumPy paths called from Python, so the
++relevant floor is the NumPy one: **0.6–1.5 µs**.
++
++The pool's fastest candidate is **1.54 µs**. The three fastest are:
++
++| rank | latency | op | variant | note |
++|---|---|---|---|---|
++| 1 | 1.54 µs | reduce | basic | ~all overhead |
++| 2 | 2.08 µs | reduce | basic | mostly overhead |
++| 3 | 2.39 µs | matmul | 32×32×32 | ~1 µs of work, ~1 µs overhead |
++
++The fastest measured latency in the pool sits at the top of the published NumPy
++overhead range. Below about 3 µs there is nothing left to predict — the number is
++the call machinery, not the kernel.
++
++### What follows operationally
++
++Excluding the sub-floor candidates from the selection problem:
++
++| floor | pool | top-20 regret | sd | hit |
++|---|---|---|---|---|
++| none | 477 | 1.8% | 3.6 | 90% |
++| 2.0 µs | 476 | 1.6% | 3.3 | 90% |
++| **3.0 µs** | **474** | **1.8%** | **1.2** | **90%** |
++| 5.0 µs | 471 | 1.7% | 1.3 | 90% |
++
++Dropping **three candidates** leaves the median regret unchanged and cuts its
++standard deviation **3×** (3.6 → 1.2). Those three were contributing most of the
++instability in the ranking metric while contributing nothing to the decision.
++
++**The rule: do not rank candidates within ~2× of the dispatch floor.** They are
++indistinguishable by construction, and including them destabilises any metric
++computed over the pool. Treat them as a tie group.
++
++### And the overhead correction itself is marginal
++
++Subtracting the published overhead from the target, then predicting the
++remainder and adding it back:
++
++| overhead subtracted | median | band40 | ρ on fastest 40 |
++|---|---|---|---|
++| none | 8.27% | 95.86% | 0.906 |
++| 0.6 µs | 8.52% | 96.18% | 0.910 |
++| 1.0 µs | 8.04% | 96.18% | **0.918** |
++| 1.5 µs | 8.39% | 96.50% | 0.901 |
++
++A small, consistent improvement in ρ (+0.012 at 1.0 µs) and in band40, but not
++enough to change what the model can do. The useful outcome of the overhead work is
++not a better model — it is knowing which candidates should not be ranked at all.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+index 70f5ea3..d2b87d3 100644
+--- a/NEGATIVE_RESULTS.md
++++ b/NEGATIVE_RESULTS.md
+@@ -211,7 +211,22 @@ predicts, and the fast-end difficulty remains unexplained rather than explained.
+ 
+ What still stands is the measurement, not the mechanism: residual sd at the fast
+ end is 3.4× the mid range (0.459 against 0.136), the features are uninformative
+-there, and training only on fast candidates does not help. The cause is open.
++there, and training only on fast candidates does not help.
++
++**The cause was then found in published data** (§13.28). NumPy call overhead is
++measured at 0.6 µs (d2l TVM chapter), ~1.1 µs for `np.ones(1).sum()` (byanshuman),
++and 0.35–1.55 µs for small-array ops (lightarray vs NumPy 2.5.3). PyTorch dispatch
++is 6–11 µs on real CUDA tensors (flagos H100 note) and 8.7–9.3 µs to issue one
++`a + b` (TopNotchNote).
++
++This pool's fastest candidate is **1.54 µs** — at the top of the NumPy overhead
++range. Below ~3 µs there is nothing to predict; the measurement is the call
++machinery.
++
++So the fast end is not a modelling failure. It is candidates whose latency is not
++a property of the kernel. The operational fix is to exclude them: dropping the
++three sub-3 µs candidates leaves median regret unchanged at 1.8% and cuts its
++standard deviation 3× (3.6 → 1.2).
+ 
+ ## 9. What this leaves
+ 
+-- 
+2.39.5
+

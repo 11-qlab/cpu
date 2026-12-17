@@ -74,6 +74,38 @@ class DistributionGuard:
         return dist, dist > self.threshold
 
 
+# Dispatch floor. Below about this latency a measurement is the Python/NumPy
+# call machinery rather than the kernel, so candidates there cannot be ranked
+# and should be treated as a tie group.
+#
+# Published overheads (report 13.28): NumPy call overhead 0.6 us (d2l TVM
+# chapter), np.ones(1).sum() 1166 ns flat from 1 to 100 elements
+# (byanshuman.page), NumPy small-array ops 345-1550 ns (lightarray vs NumPy
+# 2.5.3). PyTorch dispatch is 6-11 us on real CUDA tensors, which is why a
+# torch-based harness has a much higher floor.
+#
+# Measured on this pool: the fastest candidate is 1.54 us, at the top of the
+# NumPy range. Excluding the three candidates under 3 us leaves median top-20
+# regret unchanged at 1.8% and cuts its standard deviation 3x (3.6 -> 1.2).
+DISPATCH_FLOOR_US = 3.0
+
+
+def at_floor(cands, lat, floor_us=DISPATCH_FLOOR_US):
+    """Candidates whose latency is at or below the dispatch floor.
+
+    Returns (mask, note). These should not be ranked: their measured latency is
+    the call overhead, not a property of the kernel, so any ordering among them
+    is noise. Rank the rest and treat these as a tie group.
+    """
+    lat = np.asarray(lat, float)
+    mask = lat <= floor_us * 1e-6
+    n = int(mask.sum())
+    if n == 0:
+        return mask, f'no candidates at or below the {floor_us} us floor'
+    return mask, (f'{n} candidate(s) at or below the {floor_us} us dispatch '
+                  f'floor -- treat as a tie group, do not rank')
+
+
 def load_pool(path=None):
     if path is None:
         return generate()

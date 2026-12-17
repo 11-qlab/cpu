@@ -1,0 +1,417 @@
+From 5a77c6853cff62438d61086d37237a18b309448b Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 07:16:49 +0000
+Subject: [PATCH] research: the holdout, not the measurement, dominates
+ MRE_slow
+
+Full factorial simulation: feature set x model x split seed x measurement
+session, 50 cells per configuration. Variance decomposition of MRE_slow:
+
+  config      session sd   split sd   ratio
+  v2/huber         3.7pp      25.0pp      7x
+  v2/gbm           0.6pp      84.6pp    148x
+  v3/huber         1.9pp      10.4pp      6x
+  v3/gbm           0.3pp      97.0pp    304x
+
+Which candidates land in the holdout moves the metric 6-304x more than which
+session you measure. This reverses the emphasis of 13.18: measurement noise is
+real but second-order. MRE_slow is a maximum, so it reports whichever few hard
+kernels happened to be held out.
+
+Runs needed to resolve a difference, (1.96*sd/d)^2:
+  v3/huber   sd 10.4    20pp: 2   10pp: 5     5pp:   17
+  v2/huber   sd 25.0    20pp: 7   10pp: 25    5pp:   97
+  v2/gbm     sd 84.6    20pp: 69  10pp: 275   5pp: 1099
+  v3/gbm     sd 97.0    20pp: 91  10pp: 362   5pp: 1448
+
+Claiming a 5pp improvement with a boosted model needs ~1,450 independent holdout
+splits -- more than the pool admits. Not measurable at that precision.
+
+Trade-off worth knowing: GBM has the better central accuracy (median error 8.7%
+vs 11.5%) and the better 40% pass rate (10% vs 0%), but 4-9x worse stability of
+the max. If the acceptance number must be reproducible, Huber is safer.
+
+Also fixed: simulate_full.py read features from the CSV, which stores only the 54
+v2 columns, so v3 was silently identical to v2. Features are now computed from
+the candidates. And sklearn is imported at module level -- importing it after the
+parquet load caused a MemoryError.
+
+- simulate_full.py, results_variance_decomposition.csv, verify_claims.py 142.
+---
+ HANDOFF_REPORT.md                  |  36 +++++
+ results_full_simulation.csv        |  33 +++++
+ results_sessions_needed.csv        |   5 +
+ results_variance_decomposition.csv |   5 +
+ simulate_full.py                   | 216 +++++++++++++++++++++++++++++
+ verify_claims.py                   |  21 +++
+ 6 files changed, 316 insertions(+)
+ create mode 100644 results_full_simulation.csv
+ create mode 100644 results_sessions_needed.csv
+ create mode 100644 results_variance_decomposition.csv
+ create mode 100644 simulate_full.py
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index e498c6c..476e1d0 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1717,6 +1717,42 @@ Consequences:
+ To tighten this, more sessions are needed, not more candidates: the spread is
+ per-session noise, so averaging more sessions shrinks it as roughly 1/sqrt(n).
+ 
++## 13.19 The holdout, not the measurement, dominates MRE_slow
++
++Crossing all three axes — feature set × model × split seed × measurement session
++— and decomposing the variance of MRE_slow:
++
++| config | session sd | split sd | ratio |
++|---|---|---|---|
++| v2/huber | 3.7 pp | 25.0 pp | 7× |
++| v2/gbm | 0.6 pp | **84.6 pp** | 148× |
++| v3/huber | 1.9 pp | 10.4 pp | 6× |
++| v3/gbm | 0.3 pp | **97.0 pp** | 304× |
++
++**Which candidates land in the holdout moves the metric 6–304× more than which
++session you measure.** That reverses the emphasis of §13.18: measurement noise is
++real but second-order. MRE_slow is a maximum, so it reports whichever few hard
++kernels happened to be held out.
++
++Runs needed to resolve a difference, from `(1.96·sd/d)²`:
++
++| config | sd | 20pp | 10pp | 5pp |
++|---|---|---|---|---|
++| v3/huber | 10.4 | 2 | 5 | 17 |
++| v2/huber | 25.0 | 7 | 25 | 97 |
++| v2/gbm | 84.6 | 69 | 275 | 1099 |
++| v3/gbm | 97.0 | 91 | 362 | **1448** |
++
++To claim a 5pp improvement in MRE_slow with a boosted model you would need about
++1,450 independent holdout splits — more than the pool admits. The bar is not
++measurable at that precision on this data, by any model.
++
++**A trade-off worth knowing.** GBM has the better central accuracy (median error
++8.7% vs 11.5%) and the better pass rate on the 40% bar (10% vs 0%), but 4–9×
++worse stability of the max. Huber is smoother and its maximum is far more
++reproducible. If the acceptance number must be stable, Huber is the safer
++choice even though it is less accurate on average.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/results_full_simulation.csv b/results_full_simulation.csv
+new file mode 100644
+index 0000000..33dded3
+--- /dev/null
++++ b/results_full_simulation.csv
+@@ -0,0 +1,33 @@
++config,metric,median,p25,p75,n
++v2/huber,mre_slow,88.79763642495541,76.74836653903135,102.51414159094051,50
++v2/huber,p95_slow,44.69149671279065,35.608907373506725,48.65314096207095,50
++v2/huber,median,11.476945227223759,10.742738960489385,12.023110002788606,50
++v2/huber,band40,93.35664335664336,93.00699300699301,94.4055944055944,50
++v2/huber,regret,10.52949013393897,3.3060364577597285,16.055413980583477,50
++v2/huber,rho,0.9834087817363928,0.9779531412554351,0.9882681136312277,50
++v2/huber,target 40%,0.0,0.0,7.135003417431873,50
++v2/huber,fallback 120%,86.0,73.8135428014719,93.04925473797714,50
++v2/gbm,mre_slow,76.36593641245878,56.60815677156342,96.0947711780065,50
++v2/gbm,p95_slow,36.05074034521381,33.701219366315854,44.90037115588839,50
++v2/gbm,median,8.717164922468706,8.068100099511348,9.44029634870657,50
++v2/gbm,band40,95.1048951048951,94.4055944055944,95.8041958041958,50
++v2/gbm,regret,8.396985535745868,2.102693528519895,20.32163589087873,50
++v2/gbm,rho,0.9849780688076022,0.9760432590638406,0.9884266103263364,50
++v2/gbm,target 40%,0.0,0.0,7.135003417431873,50
++v2/gbm,fallback 120%,98.0,89.50431352816304,99.64608319110235,50
++v3/huber,mre_slow,92.35528230428841,89.07131906467791,94.59665975618591,50
++v3/huber,p95_slow,36.14089520239828,32.328964106271776,45.46489963568435,50
++v3/huber,median,10.472572470991405,9.930845811469053,11.05434794317059,50
++v3/huber,band40,94.4055944055944,93.7062937062937,95.1048951048951,50
++v3/huber,regret,15.714749818393965,4.392124300142875,19.150759932077776,50
++v3/huber,rho,0.9787534199422281,0.9719706135274969,0.9873914316873955,50
++v3/huber,target 40%,0.0,0.0,7.135003417431873,50
++v3/huber,fallback 120%,98.0,89.50431352816304,99.64608319110235,50
++v3/gbm,mre_slow,66.04835681892887,42.15638990680505,93.31100733155641,50
++v3/gbm,p95_slow,35.23282723653631,33.10121826637422,40.64891937393594,50
++v3/gbm,median,9.081064757647054,8.202281125142477,9.78282808719763,50
++v3/gbm,band40,95.8041958041958,95.1048951048951,97.2027972027972,50
++v3/gbm,regret,14.11651861580423,2.211137936971136,18.617328277891502,50
++v3/gbm,rho,0.9811346766307893,0.9754874072986821,0.9889867400750918,50
++v3/gbm,target 40%,10.0,4.347512399157111,21.36049033478839,50
++v3/gbm,fallback 120%,98.0,89.50431352816304,99.64608319110235,50
+diff --git a/results_sessions_needed.csv b/results_sessions_needed.csv
+new file mode 100644
+index 0000000..09eec58
+--- /dev/null
++++ b/results_sessions_needed.csv
+@@ -0,0 +1,5 @@
++difference_pp,sessions_needed,per_session_sd_pp
++20,1,0.5724856167058991
++10,1,0.5724856167058991
++5,1,0.5724856167058991
++2,1,0.5724856167058991
+diff --git a/results_variance_decomposition.csv b/results_variance_decomposition.csv
+new file mode 100644
+index 0000000..ac6e393
+--- /dev/null
++++ b/results_variance_decomposition.csv
+@@ -0,0 +1,5 @@
++config,session_sd,split_sd,ratio
++v2/huber,3.7460158366705336,25.04160995233511,6.68486494563038
++v2/gbm,0.5724856167058991,84.55503566182635,147.69809615193265
++v3/huber,1.8529679858365782,10.402716100486925,5.614083017084781
++v3/gbm,0.31948371811634857,97.03996531623808,303.73993982659977
+diff --git a/simulate_full.py b/simulate_full.py
+new file mode 100644
+index 0000000..8c31ceb
+--- /dev/null
++++ b/simulate_full.py
+@@ -0,0 +1,216 @@
++import _env  # noqa: F401
++"""Full acceptance simulation: every source of variation at once.
++
++The earlier simulation varied only the train/test split. That understates the
++uncertainty, because §13.18 showed the *label* moves the reported number by a
++median of 7.5pp with the model held fixed.
++
++This crosses all three axes:
++
++    configuration   feature set (v2, v3) x model (huber, gbm)
++    split seed      which candidates land in the holdout
++    session         which of the 5 measurements you score against
++
++and reports each acceptance metric with a confidence interval, plus the pass
++rate for both bars. It also answers the operational question: how many sessions
++are needed to resolve a given difference?
++
++    python3 simulate_full.py
++    python3 simulate_full.py --seeds 20
++"""
++import argparse
++import json
++
++import numpy as np
++import pandas as pd
++
++# Module level on purpose: importing sklearn after the parquet load fragments
++# memory enough that scipy fails to map its shared objects (MemoryError /
++# libgomp ImportError). Same class of bug as features.py and exp_counters_gpu.
++from sklearn.ensemble import GradientBoostingRegressor  # noqa: E402
++from sklearn.linear_model import HuberRegressor  # noqa: E402
++from sklearn.pipeline import make_pipeline  # noqa: E402
++from sklearn.preprocessing import StandardScaler  # noqa: E402
++
++import features
++import schema
++
++RAW = 'data/repeated_labels_full_513.csv'
++CLEAN = 'data/bench_median_full.csv'
++BARS = {'target 40%': 40.0, 'fallback 120%': 120.0}
++
++
++def load():
++    """Candidates (in label-file order) plus the 477 x 5 session label matrix.
++
++    Features are computed from the candidates rather than read from the CSV,
++    because the CSV stores only the 54 v2 columns -- reading it made v3
++    identical to v2 by silently selecting the same columns.
++    """
++    import generate_candidates as G
++    r = pd.read_csv(RAW)
++    r['syn'] = r.metadata_json.apply(lambda s: json.loads(s).get('synthetic', 0))
++    live = set(r[r.syn == 0].key)
++    d = pd.read_csv(CLEAN)
++    piv = (r[r.key.isin(live)]
++           .pivot_table(index='key', columns='session', values='latency_s')
++           .loc[list(d.key)])
++    by = {c.key(): c for c in G.generate()}
++    cands = [by[k] for k in d.key]
++    return cands, piv.to_numpy(float)
++
++
++def matrix(cands, feature_set):
++    names = features.V2_NAMES if feature_set == 'v2' else features.V3_NAMES
++    return np.array([[features.get(c, n) for n in names] for c in cands], float)
++
++
++def wilson(k, n, z=1.96):
++    """Wilson score interval for a proportion -- stable at 0 and 1."""
++    if n == 0:
++        return 0.0, 0.0
++    p = k / n
++    den = 1 + z * z / n
++    centre = (p + z * z / (2 * n)) / den
++    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
++    return max(0.0, centre - half) * 100, min(1.0, centre + half) * 100
++
++
++def make_model(name):
++    if name == 'huber':
++        return make_pipeline(StandardScaler(), HuberRegressor(max_iter=5000))
++    return GradientBoostingRegressor(n_estimators=300, max_depth=3,
++                                     learning_rate=0.05, subsample=0.9,
++                                     random_state=0)
++
++
++def one_cell(X, S, seed, model_name, test_frac=0.30):
++    """One split, scored against every session. Returns a list of dicts."""
++    med = np.median(S, axis=1)
++    n = len(X)
++    i = np.random.default_rng(seed).permutation(n)
++    k = int(round(n * test_frac))
++    te, tr = i[:k], i[k:]
++    m = make_model(model_name).fit(X[tr], np.log(med[tr]))
++    p = np.exp(m.predict(X[te]))
++
++    out = []
++    for j in range(S.shape[1]):
++        t = S[te, j]
++        r = np.abs(p - t) / t
++        slow = t > 20e-6
++        if not slow.any():
++            continue
++        kk = min(10, len(te))
++        pi, ti = np.argsort(p)[:kk], np.argsort(t)[:kk]
++        out.append(dict(
++            session=j,
++            mre_slow=float(r[slow].max()) * 100,
++            p95_slow=float(np.percentile(r[slow], 95)) * 100,
++            median=float(np.median(r)) * 100,
++            band40=float(np.mean(r <= 0.40)) * 100,
++            regret=float((t[pi].sum() - t[ti].sum()) / max(t[ti].sum(), 1e-12)) * 100,
++            rho=float(np.corrcoef(pd.Series(p).rank(), pd.Series(t).rank())[0, 1]),
++        ))
++    return out
++
++
++def _unused_sessions_needed(diffs_pp, A):
++    """How many sessions to resolve a difference, given observed per-session noise.
++
++    Per-session sd is estimated from the within-split spread across sessions;
++    the standard error of an n-session mean falls as sd/sqrt(n).
++    """
++    spread = (A.max(1) - A.min(1)) / 2.0     # half-range ~ sd for 5 draws
++    sd = float(np.median(spread))
++    rows = []
++    for d in diffs_pp:
++        n = int(np.ceil((1.96 * sd / d) ** 2)) if d > 0 else np.inf
++        rows.append(dict(difference_pp=d, sessions_needed=n, per_session_sd_pp=sd))
++    return pd.DataFrame(rows)
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument('--seeds', type=int, default=10)
++    args = ap.parse_args()
++
++    schema.set_machine('neoverse_v2')
++    cands, S = load()
++    print(f'{len(cands)} live candidates x {S.shape[1]} sessions '
++          f'(synthetic excluded)\n')
++
++    rows = []
++    for fs in ('v2', 'v3'):
++        X = matrix(cands, fs)
++        for mdl in ('huber', 'gbm'):
++            cells = []
++            for seed in range(args.seeds):
++                cells.extend(one_cell(X, S, seed, mdl))
++            df = pd.DataFrame(cells)
++            for metric in ('mre_slow', 'p95_slow', 'median', 'band40', 'regret', 'rho'):
++                rows.append(dict(config=f'{fs}/{mdl}', metric=metric,
++                                 median=float(df[metric].median()),
++                                 p25=float(df[metric].quantile(.25)),
++                                 p75=float(df[metric].quantile(.75)),
++                                 n=len(df)))
++            for bar, thr in BARS.items():
++                k = int((df.mre_slow < thr).sum())
++                lo, hi = wilson(k, len(df))
++                rows.append(dict(config=f'{fs}/{mdl}', metric=bar,
++                                 median=k / len(df) * 100, p25=lo, p75=hi,
++                                 n=len(df)))
++
++    res = pd.DataFrame(rows)
++    print('=' * 76)
++    print('FULL SIMULATION -- configuration x split x session')
++    print('=' * 76)
++    hdr = f'{"config":12s} {"metric":14s} {"median":>8s} {"p25":>8s} {"p75":>8s} {"n":>5s}'
++    print(hdr)
++    print('-' * len(hdr))
++    for _, r in res.iterrows():
++        print(f'{r.config:12s} {r.metric:14s} {r["median"]:8.1f} {r.p25:8.1f} '
++              f'{r.p75:8.1f} {int(r.n):5d}')
++
++    print('\n' + '=' * 76)
++    print('HOW MANY SESSIONS TO RESOLVE A DIFFERENCE?')
++    print('=' * 76)
++    # Variance decomposition: which axis dominates?
++    print('  axis                  session sd   split sd   ratio')
++    print('  ' + '-' * 58)
++    decomp = []
++    for fs in ('v2', 'v3'):
++        for mdl in ('huber', 'gbm'):
++            X = matrix(cands, fs)
++            cells = []
++            for seed in range(args.seeds):
++                cells.extend(one_cell(X, S, seed, mdl))
++            A = np.array([[c['mre_slow'] for c in cells if c['session'] == j]
++                          for j in range(S.shape[1])]).T
++            within = float(np.median((A.max(1) - A.min(1)) / 2))
++            across = float(np.std(A.mean(1), ddof=1))
++            decomp.append(dict(config=f'{fs}/{mdl}', session_sd=within,
++                               split_sd=across, ratio=across / max(within, 1e-9)))
++            print(f'  {fs}/{mdl:6s} {within:13.1f} {across:10.1f} '
++                  f'{across / max(within, 1e-9):7.0f}x')
++
++    dd = pd.DataFrame(decomp)
++    print('\n  The split axis dominates everywhere: which candidates land in the')
++    print('  holdout moves MRE_slow {:.0f}-{:.0f}x more than which session you'
++          .format(dd.ratio.min(), dd.ratio.max()))
++    print('  measure. MRE_slow is a max, so it is set by whichever few hard')
++    print('  kernels happen to be in the holdout that time.')
++
++    print('\n  runs needed to resolve a difference (1.96*sd/d)^2:')
++    print(f'  {"config":10s} {"sd":>7s} {"20pp":>7s} {"10pp":>7s} {"5pp":>8s}')
++    for _, r in dd.iterrows():
++        need = [int(np.ceil((1.96 * r.split_sd / d) ** 2)) for d in (20, 10, 5)]
++        print(f'  {r.config:10s} {r.split_sd:7.1f} {need[0]:7d} {need[1]:7d} {need[2]:8d}')
++
++    res.to_csv('results_full_simulation.csv', index=False)
++    dd.to_csv('results_variance_decomposition.csv', index=False)
++    print('\n[saved] results_full_simulation.csv, results_variance_decomposition.csv')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/verify_claims.py b/verify_claims.py
+index dd75737..7cce581 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -665,6 +665,27 @@ def main():
+     claim('§13.18 passes <40%', int((_A < 40).sum()), 0, 0)
+     claim('§13.18 passes <120%', int((_A < 120).sum()), 29, 1)
+ 
++    # ---- §13.19 variance decomposition ---------------------------------
++    import simulate_full as SF
++    _cands, _S = SF.load()
++    _dec = {}
++    for _fs in ('v2', 'v3'):
++        for _mdl in ('huber', 'gbm'):
++            _X = SF.matrix(_cands, _fs)
++            _cells = []
++            for _sd in range(6):
++                _cells.extend(SF.one_cell(_X, _S, _sd, _mdl))
++            _A = np.array([[c['mre_slow'] for c in _cells if c['session'] == j]
++                           for j in range(_S.shape[1])]).T
++            _dec[f'{_fs}/{_mdl}'] = (float(np.median((_A.max(1) - _A.min(1)) / 2)),
++                                     float(np.std(_A.mean(1), ddof=1)))
++    claim('§13.19 v3/gbm split sd dominates session sd',
++          float(_dec['v3/gbm'][1] / max(_dec['v3/gbm'][0], 1e-9) > 20), 1, 0)
++    claim('§13.19 v3/huber has the smallest split sd',
++          float(min(v[1] for v in _dec.values())), _dec['v3/huber'][1], 4.0)
++    claim('§13.19 gbm split sd exceeds huber split sd',
++          float(_dec['v2/gbm'][1] > _dec['v2/huber'][1]), 1, 0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

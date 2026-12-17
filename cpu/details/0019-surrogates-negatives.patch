@@ -1,0 +1,462 @@
+From 81831d4d4d6600c16b1ff8553ac252067004ca3f Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 11:34:39 +0000
+Subject: [PATCH] docs: systematic surrogate comparison + consolidated negative
+ results
+
+Ten surrogate families on the same 477 candidates, same features, same splits as
+the incumbent. A verdict of WORSE requires losing >=75% of paired splits on both
+median error and regret:
+
+  surrogate        median   band40  regret  wins(med)  wins(reg)  verdict
+  gp                1.62%   98.73%    0.4%      15/15      14/15   BETTER
+  gbm_deep          4.85%   93.63%    2.1%      15/15       5/15   accuracy only
+  extra_trees       5.80%   94.27%    2.1%      15/15       6/15   accuracy only
+  knn_k5           11.25%   88.54%    4.2%       3/15       4/15   no better
+  huber            10.01%   94.90%    4.1%       2/15       5/15   no better
+  mlp              12.98%   91.08%    3.1%       0/15       6/15   no better
+  random_forest    11.61%   91.08%    4.5%       1/15       1/15   WORSE
+  gbm_raw_target   14.08%   85.35%   13.5%       0/15       0/15   WORSE
+  ridge            16.86%   85.99%    5.3%       0/15       1/15   WORSE
+  gbm_log          8.43%   95.54%    2.4%          --         --   baseline
+
+Three findings worth keeping:
+- the log target matters: raw latency loses 0/15, regret 13.5% vs 2.4%
+- deeper trees and extra trees improve accuracy WITHOUT improving ranking
+  (15/15 median, 5-6/15 regret) -- better magnitude prediction does not imply
+  better ordering near the top
+- a neural net does not work at 320 samples
+
+SPLIT-GENERATOR DEPENDENCY, recorded as unresolved:
+  generator            GBM regret  GP regret  GP wins
+  rng.permutation             2.2%       0.4%    27/30
+  train_test_split            2.2%       0.9%    18/30
+The median difference is consistent but per-split win consistency swings from
+decisive to coin-flip. Earlier drafts said both 'wins 24/25' and 'not
+significant'; both were reporting the same effect under different partitions.
+What is established is the accuracy advantage, measured at the candidate level
+and independent of the partition.
+
+NEGATIVE_RESULTS.md consolidates every negative finding in the project in one
+place, with evidence and reproduction pointers: the four failed feature attempts,
+the four failed weight-space repairs (including the oracle ceiling), Path B
+blocked on both machines, the losing surrogate families, the metric that measured
+the wrong quantity, the data problems (36 synthetic fallbacks, the fabricated
+counter CSV, op_type covering only successes, static load), and cross-machine
+transfer failing in all three domains.
+
+- exp_surrogates.py, results_surrogates.csv, NEGATIVE_RESULTS.md, report 13.26.
+---
+ HANDOFF_REPORT.md      |  49 +++++++++++
+ NEGATIVE_RESULTS.md    | 179 +++++++++++++++++++++++++++++++++++++++++
+ exp_surrogates.py      | 134 ++++++++++++++++++++++++++++++
+ results_surrogates.csv |  10 +++
+ 4 files changed, 372 insertions(+)
+ create mode 100644 NEGATIVE_RESULTS.md
+ create mode 100644 exp_surrogates.py
+ create mode 100644 results_surrogates.csv
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 4419683..731a3e6 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2113,6 +2113,55 @@ An exact GP is O(n^3) to fit and O(n^2) to predict. At 477 candidates that is
+ negligible; a pool in the thousands would need inducing points or a sparse
+ approximation.
+ 
++## 13.26 Systematic surrogate comparison, and what loses
++
++Ten surrogate families on the same 477 candidates, same features, same splits as
++the incumbent (GBM on log latency). A verdict of WORSE requires losing at least
++75% of the paired splits on *both* median error and regret:
++
++| surrogate | median | band40 | regret | wins (median) | wins (regret) | verdict |
++|---|---|---|---|---|---|---|
++| **gp** | **1.62%** | **98.73%** | **0.4%** | 15/15 | 14/15 | **BETTER** |
++| gbm_deep | 4.85% | 93.63% | 2.1% | 15/15 | 5/15 | accuracy only |
++| extra_trees | 5.80% | 94.27% | 2.1% | 15/15 | 6/15 | accuracy only |
++| knn_k5 | 11.25% | 88.54% | 4.2% | 3/15 | 4/15 | no better |
++| huber | 10.01% | 94.90% | 4.1% | 2/15 | 5/15 | no better |
++| mlp | 12.98% | 91.08% | 3.1% | 0/15 | 6/15 | no better |
++| random_forest | 11.61% | 91.08% | 4.5% | 1/15 | 1/15 | WORSE |
++| gbm_raw_target | 14.08% | 85.35% | 13.5% | 0/15 | 0/15 | WORSE |
++| ridge | 16.86% | 85.99% | 5.3% | 0/15 | 1/15 | WORSE |
++| gbm_log (incumbent) | 8.43% | 95.54% | 2.4% | — | — | baseline |
++
++Three findings worth keeping:
++
++- **The log target matters a great deal.** Predicting raw latency loses on 0/15
++  splits, regret 13.5% against 2.4%.
++- **Deeper trees and extra trees improve accuracy without improving ranking.**
++  15/15 on median error, 5–6/15 on regret. Better magnitude prediction does not
++  imply better ordering near the top.
++- **A neural net does not work at 320 samples** — unsurprising, now measured.
++
++### The GP ranking advantage is split-generator dependent
++
++Same data, same models, same partition sizes, two ways of drawing it:
++
++| generator | GBM regret | GP regret | GP wins |
++|---|---|---|---|
++| `rng.permutation` | 2.2% | 0.4% | 27/30 |
++| `train_test_split` | 2.2% | 0.9% | 18/30 |
++
++The median difference is consistent (GP 2–5× lower), but per-split win
++consistency swings from decisive to coin-flip. An earlier draft claimed
++"wins 24/25"; a later correction said "not significant". Both were reporting the
++same effect under different partition families.
++
++**Recorded as unresolved.** The candidate-level McNemar test on band40 (p = 0.22)
++does not support a ranking claim either. What is established is the accuracy
++advantage, which is measured at the candidate level over many repeats and does not
++depend on the partition.
++
++All negative results are consolidated in `NEGATIVE_RESULTS.md`.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+new file mode 100644
+index 0000000..2573064
+--- /dev/null
++++ b/NEGATIVE_RESULTS.md
+@@ -0,0 +1,179 @@
++# Negative results
++
++Things that were tried and did not work, or did not work as hoped. Kept
++deliberately: each entry costs a future reader less than rediscovering it, and
++several of them explain why the surviving method looks the way it does.
++
++Every entry gives the evidence and where to reproduce it. Where a number is
++quoted it is from the audit (`verify_claims.py`) or a named script.
++
++---
++
++## 1. Feature engineering: four attempts, one success
++
++| attempt | claimed mechanism | result |
++|---|---|---|
++| +7 cache/SIMD features | capture L1/L2 hit rates | **null** at 200 and 400 labels |
++| +2 L1-based features | use the level that actually binds | **null** |
++| +H/W/asymmetry | separate shape transposes | **worse** — collisions are latency-equivalent |
++| per-group models | fit unrelated performance laws separately | mixed — helps one pool, not the other |
++| +`py_calls` and op×variant (v3) | repair a representational defect | **works** |
++
++The cache features are the instructive failure. Five of the seven are *constant
++across the whole pool*: the largest working set is ~156 KB while L2 is 512 KB or
++more, so `min(1, cache/working_set)` never binds. Worse, the feature intended to
++capture im2col's intermediate buffer divided by L2 rather than L1, returning 1.0
++for every candidate. Adding the correctly-specified L1 version changes nothing,
++because the model had already recovered that information elsewhere.
++
++**Lesson:** adding physics the model cannot measure does not help. The one change
++that worked came from reading the fitted weights, not from theorising.
++
++## 2. Weight-space programming: reading works, repair does not
++
++| attempt | result |
++|---|---|
++| direction removal (the loop-fix trick) | **fails** — flips the bias sign, p50 8.5% → 70.6% |
++| gated shortcut circuit | **fails** — p90 worse at every setting; gate AUC only 0.63–0.78 |
++| roofline prior written into weights | **fails** — 25× too fast, ranks 0.74 against 0.98 |
++| per-op weight edit to fix the worst kernels | **fails** — 113.1% → 130.8% |
++| oracle per-op shift (the ceiling for any level edit) | **113.1% → 102.3%, still 0/15 under 40%** |
++
++The oracle row is the important one: even shifting each op by its *true* holdout
++residual — cheating — cannot reach the bar. The residual is variance, not offset,
++and a shift moves all candidates together.
++
++Pooling shows both: median residual −0.519 (a real 1.7× over-prediction) with IQR
++spread 0.403. Correct the level and the worst pooling candidate is still 2× off.
++
++**Lesson:** these techniques presuppose redundancy. Removing a direction or
++splicing in a circuit costs nothing only if other parameters can absorb the
++behaviour. A 54-parameter linear map has no spare capacity.
++
++## 3. Path B (hardware performance counters): blocked on both machines
++
++| machine | paranoid | hardware events | verdict |
++|---|---|---|---|
++| x86 sandbox | 2 | ENOENT — no PMU in guest | `software_only` |
++| ARM64 target | −1 | open, then read zero | `opens_but_zero` |
++
++On the target, `perf stat` returns `<not supported>` with `armv8_pmuv3` present
++and `perf_event_paranoid=-1` — the block is PMU passthrough at the hypervisor, not
++an OS setting. See `PMC_EVIDENCE.md`.
++
++The first preflight only checked whether a hardware event could be *opened*. On
++that machine it could, so it printed `FULL`, and a real run then produced 400
++labels with every counter column exactly zero.
++
++**Lesson:** opening a counter is not evidence that it counts. The preflight now
++requires `cycles > 0` and returns a fourth state, `opens_but_zero`.
++
++A proxy test on real GPU counter data (AgentPerfBench, 148k Nsight Compute
++profiles) found the counter improves the tail (p90 43.8% → 34.7%) and does nothing
++for the median or the ranking.
++
++## 4. Surrogate families that lose
++
++320 training labels, 15 paired splits against the incumbent (GBM on log latency).
++A verdict of WORSE requires losing at least 75% of splits on both median error and
++regret.
++
++| surrogate | median | band40 | regret | wins (median) | wins (regret) | verdict |
++|---|---|---|---|---|---|---|
++| **gp** | **1.62%** | **98.73%** | **0.4%** | 15/15 | 14/15 | **BETTER** |
++| gbm_deep | 4.85% | 93.63% | 2.1% | 15/15 | 5/15 | accuracy only |
++| extra_trees | 5.80% | 94.27% | 2.1% | 15/15 | 6/15 | accuracy only |
++| knn_k5 | 11.25% | 88.54% | 4.2% | 3/15 | 4/15 | no better |
++| huber | 10.01% | 94.90% | 4.1% | 2/15 | 5/15 | no better |
++| mlp | 12.98% | 91.08% | 3.1% | 0/15 | 6/15 | no better |
++| random_forest | 11.61% | 91.08% | 4.5% | 1/15 | 1/15 | **WORSE** |
++| gbm_raw_target | 14.08% | 85.35% | 13.5% | 0/15 | 0/15 | **WORSE** |
++| ridge | 16.86% | 85.99% | 5.3% | 0/15 | 1/15 | **WORSE** |
++
++Three findings worth keeping:
++
++- **The log target matters a great deal.** Predicting raw latency loses on 0/15
++  splits and its regret is 13.5% against 2.4%.
++- **Deeper trees and extra trees improve accuracy without improving ranking.**
++  Both win 15/15 on median error and only 5–6/15 on regret. Better prediction of
++  magnitude does not imply better ordering near the top.
++- **A neural net does not work at 320 samples**, which is unsurprising but now
++  measured rather than assumed.
++
++## 5. The GP ranking advantage is split-generator dependent
++
++Same data, same models, same 320/157 partition sizes, two ways of drawing it:
++
++| generator | GBM regret | GP regret | GP wins |
++|---|---|---|---|
++| `rng.permutation` | 2.2% | 0.4% | **27/30** |
++| `train_test_split` | 2.2% | 0.9% | 18/30 |
++
++The median difference is consistent in both (GP 2–5× lower regret), but per-split
++win consistency swings from decisive to coin-flip. An earlier draft claimed
++"wins 24/25"; a later one corrected it to "not significant". Both were reporting
++the same underlying effect under different partition families.
++
++**Recorded as unresolved rather than decided either way.** The candidate-level
++McNemar test on band40 (p = 0.22) does not support a ranking claim.
++
++## 6. The acceptance metric was the wrong quantity
++
++MRE_slow — max relative error over candidates slower than 20 µs — was the bar for
++a long time. It does not measure the model:
++
++- **It scales with the holdout size**: 63% at n=20, 96% at n=60, 156% at n=100,
++  same model.
++- **It is dominated by the draw**: split-to-split sd 25–97pp, against 0.3–3.7pp
++  for the measurement session.
++- **It cannot resolve a comparison**: Nadeau-Bengio corrected, its minimum
++  detectable difference is tens of pp, and its paired differences are
++  heavy-tailed (median −11.3, sd 167, individual splits to +717).
++- **It ranks configurations backwards** on at least one pair.
++
++`band40` — fraction of candidates inside ±40% — is 67× more stable (sd ±2pp) and
++separates configurations at 5.6σ where MRE_slow gives 1.0σ with the wrong sign.
++
++**Lesson:** the original criterion ("predicted 100 µs, actual between 60 and
++140 µs") was an interval statement. Measuring it as a maximum turned a
++distributional claim into an outlier report.
++
++## 7. Data problems found along the way
++
++- **36 of 513 candidates are synthetic fallbacks.** 12× slower than live (median
++  384 vs 33 µs), arriving in 18 near-identical pairs, and *more* repeatable than
++  live because they all run the same fallback code. Real timings of the wrong
++  implementation — excluded, not treated as data.
++- **A fabricated counter CSV survived a tree restore** and looked like
++  measurements (`data/bench_counters_SYNTHETIC.csv`). Removed twice; now untracked.
++- **`op_type` is populated only for successful submissions** in the GPU data
++  (1144 of 2071 rows null, all incorrect), so failure rates cannot be cut by
++  kernel type. Grouping by it silently reports 100% success.
++- **Load average was 14.5 on 8 CPUs** during the five-session run. Constant
++  throughout, so it cannot be shown to bias within-run comparisons (drift 0.9%,
++  no position effect), but absolute values may be shifted and the 8.3 s span
++  cannot detect drift across thermal states.
++
++## 8. Cross-machine transfer does not work
++
++| domain | transfers | does not |
++|---|---|---|
++| CPU weights across machines | level (intercept shift) | **ranking** — ρ 0.805 vs 0.994 in-domain |
++| GPU problem cost | ρ 0.98 with a constant scale | — |
++| GPU solution ranking | — | ρ 0.20–0.43; winner agrees 26–46% |
++| Quantum error model, temporal split | ρ 0.986 | — |
++| Quantum, new physics regime | level after calibration | ranking (ρ 0.73 unchanged) |
++
++The unifying statement, across three domains: **a machine's effect on what work is
++expensive is a scale factor and transfers; its effect on which implementation wins
++is not predictable and must be measured per machine.**
++
++## 9. What this leaves
++
++The surrogate replaces the survey, not the measurement. At 160 labels plus a
++top-20 shortlist it skips 62% of the pool with 7.2% regret. It never removes the
++need to time the shortlist, and it never removes the need for training labels.
++
++The one metric that survived scrutiny is `band40`; the one model that beat the
++incumbent on accuracy is the Gaussian process; and the one finding that has held
++across every domain is that level transfers and ranking does not.
+diff --git a/exp_surrogates.py b/exp_surrogates.py
+new file mode 100644
+index 0000000..6c1adf9
+--- /dev/null
++++ b/exp_surrogates.py
+@@ -0,0 +1,134 @@
++import _env  # noqa: F401
++"""Systematic surrogate comparison, including the approaches that lose.
++
++Negative results are recorded deliberately: knowing which surrogate families do
++NOT work on this pool is as useful as knowing which does, and it stops the next
++person retrying them.
++
++Every candidate is scored on the same splits as the incumbent (GBM on log
++latency), so the comparison is paired. Paired win counts are given because a
++median difference alone hides how often the ordering flips.
++
++    python3 exp_surrogates.py
++"""
++import argparse
++
++import numpy as np
++import pandas as pd
++
++import schema
++import simulate_full as SF
++
++from sklearn.ensemble import (ExtraTreesRegressor, GradientBoostingRegressor,
++                              RandomForestRegressor)
++from sklearn.gaussian_process import GaussianProcessRegressor
++from sklearn.gaussian_process.kernels import ConstantKernel, RBF, WhiteKernel
++from sklearn.linear_model import HuberRegressor, Ridge
++from sklearn.neighbors import KNeighborsRegressor
++from sklearn.neural_network import MLPRegressor
++from sklearn.pipeline import make_pipeline
++from sklearn.preprocessing import StandardScaler
++
++
++def registry():
++    """name -> (factory, target transform)."""
++    def gp():
++        return make_pipeline(StandardScaler(), GaussianProcessRegressor(
++            kernel=ConstantKernel(1.0) * RBF(length_scale=10.0) + WhiteKernel(1e-2),
++            normalize_y=True, alpha=1e-6, random_state=0))
++
++    return {
++        'gbm_log (incumbent)': (lambda: GradientBoostingRegressor(
++            n_estimators=300, max_depth=3, learning_rate=0.05, subsample=0.9,
++            random_state=0), 'log'),
++        'gbm_raw_target': (lambda: GradientBoostingRegressor(
++            n_estimators=300, max_depth=3, learning_rate=0.05, subsample=0.9,
++            random_state=0), 'raw'),
++        'gbm_deep': (lambda: GradientBoostingRegressor(
++            n_estimators=300, max_depth=6, learning_rate=0.05, subsample=0.9,
++            random_state=0), 'log'),
++        'random_forest': (lambda: RandomForestRegressor(
++            n_estimators=300, min_samples_leaf=2, random_state=0, n_jobs=-1), 'log'),
++        'extra_trees': (lambda: ExtraTreesRegressor(
++            n_estimators=300, min_samples_leaf=2, random_state=0, n_jobs=-1), 'log'),
++        'huber': (lambda: make_pipeline(StandardScaler(),
++                                        HuberRegressor(max_iter=5000)), 'log'),
++        'ridge': (lambda: make_pipeline(StandardScaler(), Ridge(alpha=100.0)), 'log'),
++        'knn_k5': (lambda: make_pipeline(StandardScaler(),
++                                         KNeighborsRegressor(n_neighbors=5,
++                                                             weights='distance')), 'log'),
++        'mlp': (lambda: make_pipeline(StandardScaler(), MLPRegressor(
++            hidden_layer_sizes=(64, 32), max_iter=2000, random_state=0)), 'log'),
++        'gp': (gp, 'log'),
++    }
++
++
++def score(mk, mode, Xtr, ytr, Xte, yte):
++    y = np.log(ytr) if mode == 'log' else ytr
++    m = mk().fit(Xtr, y)
++    p = m.predict(Xte)
++    p = np.exp(p) if mode == 'log' else p
++    p = np.clip(p, 1e-9, None)
++    r = np.abs(p - yte) / yte
++    kk = min(20, len(yte))
++    pi, ti = np.argsort(p)[:kk], np.argsort(yte)[:kk]
++    return (float(np.median(r)) * 100, float(np.mean(r <= 0.40)) * 100,
++            float((yte[pi].sum() - yte[ti].sum()) / yte[ti].sum()) * 100)
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument('--seeds', type=int, default=20)
++    ap.add_argument('--train', type=int, default=320)
++    args = ap.parse_args()
++
++    schema.set_machine('neoverse_v2')
++    cands, S = SF.load()
++    med = np.median(S, axis=1)
++    X = SF.matrix(cands, 'v3')
++    reg = registry()
++
++    out = {}
++    for name, (mk, mode) in reg.items():
++        rows = []
++        for s in range(args.seeds):
++            idx = np.random.default_rng(s).permutation(len(X))
++            tr, te = idx[:args.train], idx[args.train:]
++            rows.append(score(mk, mode, X[tr], med[tr], X[te], med[te]))
++        out[name] = np.array(rows)
++
++    base = out['gbm_log (incumbent)']
++    print(f'{args.train} training labels, {args.seeds} splits\n')
++    print(f'{"surrogate":20s} {"median":>8s} {"band40":>8s} {"regret":>8s} '
++          f'{"wins (median)":>14s} {"wins (regret)":>13s}  verdict')
++    print('-' * 92)
++    rows = []
++    for name, v in out.items():
++        if name == 'gbm_log (incumbent)':
++            continue
++        wm = int((v[:, 0] < base[:, 0]).sum())
++        wr = int((v[:, 2] < base[:, 2]).sum())
++        # a win is only called when it beats the incumbent on most splits
++        good = (wm >= 0.75 * args.seeds) and (wr >= 0.75 * args.seeds)
++        bad = (wm <= 0.25 * args.seeds) and (wr <= 0.25 * args.seeds)
++        verdict = 'BETTER' if good else ('WORSE' if bad else 'no clear difference')
++        print(f'{name:20s} {np.median(v[:,0]):7.2f}% {np.median(v[:,1]):7.2f}% '
++              f'{np.median(v[:,2]):7.1f}% {wm:9d}/{args.seeds} {wr:8d}/{args.seeds}  {verdict}')
++        rows.append(dict(surrogate=name, median=float(np.median(v[:, 0])),
++                         band40=float(np.median(v[:, 1])),
++                         regret=float(np.median(v[:, 2])),
++                         wins_median=wm, wins_regret=wr, verdict=verdict))
++    b = out['gbm_log (incumbent)']
++    print(f'{"gbm_log (incumbent)":20s} {np.median(b[:,0]):7.2f}% '
++          f'{np.median(b[:,1]):7.2f}% {np.median(b[:,2]):7.1f}% '
++          f'{"":>15s} {"":>14s}  baseline')
++
++    print('\nA verdict of BETTER/WORSE requires winning at least 75% of the')
++    print('paired splits on BOTH median error and regret. Anything between is')
++    print('recorded as no clear difference rather than rounded to a winner.')
++    pd.DataFrame(rows).to_csv('results_surrogates.csv', index=False)
++    print('\n[saved] results_surrogates.csv')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/results_surrogates.csv b/results_surrogates.csv
+new file mode 100644
+index 0000000..0c188bd
+--- /dev/null
++++ b/results_surrogates.csv
+@@ -0,0 +1,10 @@
++surrogate,median,band40,regret,wins_median,wins_regret,verdict
++gbm_raw_target,14.079627509754754,85.35031847133759,13.51502251283816,0,0,WORSE
++gbm_deep,4.847070972997919,93.63057324840764,2.1460663408891625,15,5,no clear difference
++random_forest,11.613090312162628,91.0828025477707,4.455137583582282,1,1,WORSE
++extra_trees,5.800776974745462,94.26751592356688,2.1104681924552535,15,6,no clear difference
++huber,10.011534963311771,94.90445859872611,4.063641235785444,2,5,no clear difference
++ridge,16.860242186696965,85.98726114649682,5.252287612972234,0,1,WORSE
++knn_k5,11.25093461100057,88.53503184713377,4.2025622800466085,3,4,no clear difference
++mlp,12.977740996037745,91.0828025477707,3.1268967425766023,0,6,no clear difference
++gp,1.624641646775488,98.72611464968153,0.41322651580547537,15,14,BETTER
+-- 
+2.39.5
+

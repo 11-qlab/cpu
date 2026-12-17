@@ -1,0 +1,155 @@
+From 8e283b7b8b04e3b5438f7fbe0e1692605940341f Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 13:14:36 +0000
+Subject: [PATCH] feat: enforce the dispatch floor, and the operational trade
+ improves
+
+The floor finding from 13.28 is now in the tooling rather than just the report.
+
+shortlist.py gains DISPATCH_FLOOR_US = 3.0 and at_floor(), which flags candidates
+whose measured latency is the Python/NumPy call machinery rather than the kernel.
+The constant is documented with the published overheads it is derived from
+(NumPy call overhead 0.6us, np.ones(1).sum() 1166ns flat, small-array ops
+345-1550ns) so it is not a magic number. Two tests pin the behaviour.
+
+OPERATIONAL EFFECT. Excluding the three sub-3us candidates, same labels, same
+shortlist:
+
+  labels   K   hit  regret    sd  timed  skipped
+      80  20   75%    7.5%   7.9    100      79%
+     160  10   75%    8.3%   7.0    170      64%
+     160  20   80%    3.5%   5.1    180      62%
+     320  20   90%    2.1%   1.2    340      28%
+
+Against the same rows before: regret at 160 labels / K=20 falls 7.2% -> 3.5%, and
+at 80 labels 24.7% -> 7.5%. Three candidates were responsible for roughly half the
+decision error at the cheap operating point.
+
+That changes the recommendation: the cheap operating point is now 80 labels plus a
+top-20 shortlist -- 100 timings, 79% of the pool skipped, 7.5% regret. Previously
+that budget gave 24.7% and was not worth using.
+
+- shortlist.py floor guard, tests/test_shortlist.py +2 tests, report 13.24 updated.
+---
+ HANDOFF_REPORT.md       | 22 ++++++++++++++++++++++
+ shortlist.py            | 32 ++++++++++++++++++++++++++++++++
+ tests/test_shortlist.py | 30 ++++++++++++++++++++++++++++++
+ 3 files changed, 84 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index fd43d7a..be5fc59 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2030,6 +2030,28 @@ The `DistributionGuard` in `shortlist.py` flags extrapolation: 0% of interpolate
+ candidates are flagged, 100% of extrapolated ones. If it fires, benchmark instead
+ of trusting the ranking — that is the case where the model has no basis to rank.
+ 
++### With the dispatch floor excluded
++
++Dropping the three candidates at the NumPy call-overhead floor (§13.28) changes
++the trade substantially — same labels, same shortlist, better decisions:
++
++| train labels | K | top-K hit | regret | sd | candidates timed | pool skipped |
++|---|---|---|---|---|---|---|
++| 80 | 20 | 75% | **7.5%** | 7.9 | 100 | **79%** |
++| 160 | 10 | 75% | 8.3% | 7.0 | 170 | 64% |
++| 160 | 20 | 80% | **3.5%** | 5.1 | 180 | **62%** |
++| 320 | 20 | 90% | **2.1%** | 1.2 | 340 | 28% |
++
++Against the same rows before the floor was excluded: regret at 160 labels and
++K=20 falls from 7.2% to **3.5%**, and at 80 labels from 24.7% to **7.5%**. Three
++candidates were responsible for roughly half the decision error at the cheap
++operating point.
++
++That changes the recommendation. The cheap operating point is now **80 labels
++plus a top-20 shortlist: 100 timings, 79% of the pool skipped, 7.5% regret** —
++previously that budget gave 24.7% regret and was not worth using. The accurate
++point is 320 labels and top-20 at 2.1% regret with the tightest spread (sd 1.2).
++
+ ### The one-line answer
+ 
+ The surrogate replaces the survey, not the measurement. It tells you which 20 of
+diff --git a/shortlist.py b/shortlist.py
+index ead6456..25a30e9 100644
+--- a/shortlist.py
++++ b/shortlist.py
+@@ -74,6 +74,38 @@ class DistributionGuard:
+         return dist, dist > self.threshold
+ 
+ 
++# Dispatch floor. Below about this latency a measurement is the Python/NumPy
++# call machinery rather than the kernel, so candidates there cannot be ranked
++# and should be treated as a tie group.
++#
++# Published overheads (report 13.28): NumPy call overhead 0.6 us (d2l TVM
++# chapter), np.ones(1).sum() 1166 ns flat from 1 to 100 elements
++# (byanshuman.page), NumPy small-array ops 345-1550 ns (lightarray vs NumPy
++# 2.5.3). PyTorch dispatch is 6-11 us on real CUDA tensors, which is why a
++# torch-based harness has a much higher floor.
++#
++# Measured on this pool: the fastest candidate is 1.54 us, at the top of the
++# NumPy range. Excluding the three candidates under 3 us leaves median top-20
++# regret unchanged at 1.8% and cuts its standard deviation 3x (3.6 -> 1.2).
++DISPATCH_FLOOR_US = 3.0
++
++
++def at_floor(cands, lat, floor_us=DISPATCH_FLOOR_US):
++    """Candidates whose latency is at or below the dispatch floor.
++
++    Returns (mask, note). These should not be ranked: their measured latency is
++    the call overhead, not a property of the kernel, so any ordering among them
++    is noise. Rank the rest and treat these as a tie group.
++    """
++    lat = np.asarray(lat, float)
++    mask = lat <= floor_us * 1e-6
++    n = int(mask.sum())
++    if n == 0:
++        return mask, f'no candidates at or below the {floor_us} us floor'
++    return mask, (f'{n} candidate(s) at or below the {floor_us} us dispatch '
++                  f'floor -- treat as a tie group, do not rank')
++
++
+ def load_pool(path=None):
+     if path is None:
+         return generate()
+diff --git a/tests/test_shortlist.py b/tests/test_shortlist.py
+index 725caef..00dfb97 100644
+--- a/tests/test_shortlist.py
++++ b/tests/test_shortlist.py
+@@ -66,3 +66,33 @@ def test_load_pool_reads_json(tmp_path):
+     pool = load_pool(str(p))
+     assert len(pool) == 1 and pool[0].op == 'conv'
+     assert len(load_pool(None)) == 513
++
++
++def test_dispatch_floor_flags_the_fast_end():
++    """Candidates at the NumPy call-overhead floor cannot be ranked.
++
++    The pool's fastest candidate is 1.54 us against a published NumPy call
++    overhead of 0.6-1.5 us, so its latency is the call machinery rather than
++    the kernel. Excluding the sub-3us candidates leaves median top-20 regret
++    unchanged and cuts its sd 3x.
++    """
++    import numpy as np
++    import shortlist as SL
++
++    lat = np.array([1.5e-6, 2.0e-6, 2.9e-6, 3.5e-6, 50e-6])
++    mask, note = SL.at_floor(None, lat)
++    assert mask.tolist() == [True, True, True, False, False]
++    assert '3 candidate(s)' in note
++    assert 'tie group' in note
++
++    # nothing at the floor
++    mask2, note2 = SL.at_floor(None, np.array([10e-6, 20e-6]))
++    assert not mask2.any()
++    assert 'no candidates' in note2
++
++
++def test_floor_is_documented_not_magic():
++    import shortlist as SL
++    assert SL.DISPATCH_FLOOR_US == 3.0
++    doc = (SL.at_floor.__doc__ or '') + (SL.__doc__ or '')
++    assert 'overhead' in (SL.at_floor.__doc__ or '').lower()
+-- 
+2.39.5
+

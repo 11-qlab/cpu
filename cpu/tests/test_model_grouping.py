@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 import schema
+from model import Ranker, MODELS, AUTO_CANDIDATES
 from generate_candidates import generate
 from model import Ranker, group_key
 
@@ -153,3 +154,17 @@ def test_legacy_pickle_without_machine_still_predicts(labels):
     r = Ranker('huber').fit(cands[:120], lat[:120])
     r.__dict__.pop('machine', None)
     assert np.all(np.isfinite(r.predict(cands[120:130])))
+
+
+def test_gp_is_available_but_not_auto_selected(labels):
+    """GP is far more accurate but worse for ranking at low label counts.
+
+    Auto-selection scores on cross-validated log-error, where GP always wins, so
+    including it would trade ranking (what the product uses) for absolute error
+    (what it does not). It stays an explicit choice.
+    """
+    cands, lat = labels
+    assert "gp" in MODELS
+    assert "gp" not in AUTO_CANDIDATES
+    r = Ranker("gp").fit(cands[:150], lat[:150])
+    assert r.selected_model == 'gp'

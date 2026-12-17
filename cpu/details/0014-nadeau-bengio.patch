@@ -1,0 +1,553 @@
+From 4cf4551a46faecbd146242d2c5d2b1d1a853a283 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 10:04:27 +0000
+Subject: [PATCH] fix: Nadeau-Bengio correction -- only the median improvement
+ survives
+
+Review of the first version found five statistical errors plus one that
+invalidates most of the significance claims.
+
+THE INVALIDATING ONE: repeated random splits overlap heavily, so they are not
+independent draws. With a 30% holdout the naive sd/sqrt(J) understates the
+interval; the Nadeau-Bengio correction replaces it with
+sqrt((1/J + n_test/n_train) * var(d)), which widens by sqrt(1+0.43J) -- 3.1x at
+20 splits, 4.3x at 40. MORE SPLITS MAKES IT WIDER, because the draws become more
+redundant.
+
+Corrected paired comparisons vs v2/huber:
+  v2/gbm median   -2.03  N-B CI 1.72   survives
+  v3/gbm median   -2.10  N-B CI 1.35   survives
+  v3/gbm band40   +2.43  N-B CI 2.48   does not
+  v2/gbm band40   +1.30  N-B CI 3.12   does not
+  v3/gbm p95      -7.99  N-B CI 12.58  does not
+  v2/gbm regret   -5.29  N-B CI 18.85  does not
+
+Only the median-error improvement survives. The earlier claim that v3/gbm 'wins
+on every stable metric simultaneously' was false.
+
+The band40 gain is MARGINAL and flips with split count -- ratio to its N-B
+interval is 1.32 (J=10), 1.14 (20), 1.09 (30), 0.98 (40). The gain is steady at
+~2.4pp; the interval grows. So 'significant' depends on the evaluation design,
+and it should be reported as marginal rather than as either outcome.
+
+Other five fixes:
+- Wilson n was splits x sessions; the sessions of one split share the holdout
+  and predictions, so the unit is the split
+- IQR columns were labelled as confidence intervals
+- 'sessions needed' was computed from split sd (so: splits) and used 1.96 sigma
+  (~50% power); two-arm 80% needs 2.8 sigma
+- session-vs-split ratio compared a half-range (~1.16 sigma) to an sd of a mean
+- ragged per-split matrix when a session had no slow kernels
+
+Detectable difference at 80% power: median 1.02pp, band40 1.77pp, p95 10.28pp,
+regret 11.63pp, mre_slow 41.24pp (426 splits for 2pp).
+
+- simulate_stable.py rewritten, results_significance.csv, report 13.22,
+  verify_claims.py 153 checks.
+---
+ HANDOFF_REPORT.md             | 140 ++++++++++++++++----------
+ results_significance.csv      |  16 +++
+ results_stable_simulation.csv |  26 ++++-
+ simulate_stable.py            | 180 +++++++++++++++++++++-------------
+ verify_claims.py              |  38 ++++---
+ 5 files changed, 264 insertions(+), 136 deletions(-)
+ create mode 100644 results_significance.csv
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index b3270a5..d3e6d1c 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1833,65 +1833,103 @@ The diagnostic for the best configuration names the kernels that remain bad —
+ and 16 candidates in a 513-candidate pool. Too few to model, too few to matter
+ for dispatch, and exactly what MRE_slow should be used to find.
+ 
+-## 13.22 Making the simulation usable: pair the comparison
++## 13.22 Making the simulation usable -- and the significance that did not survive
+ 
+-§13.19 showed the holdout draw dominates. The fix is not a better metric alone —
+-it is to **compare on the same splits**. Pairing cancels the draw, and the
+-difference between two configurations becomes measurable even with a metric
+-whose absolute value is meaningless.
++§13.19 showed the holdout draw dominates. The fix is to compare on the same
++splits, so the draw cancels. That part holds. But a review of the first version
++found five statistical errors and one that invalidates most of the significance
++claims:
++
++**Repeated random splits overlap heavily, so they are not independent draws.**
++With a 30% holdout, two splits share about 30% of their test candidates and their
++training sets overlap even more. The naive `sd/sqrt(J)` therefore understates the
++interval. The Nadeau-Bengio correction (Nadeau & Bengio, 2003) is
++
++$$\mathrm{se} = \sqrt{(1/J + n_{\text{test}}/n_{\text{train}})\,\mathrm{var}(d)}$$
++
++which at a 30% holdout widens the interval by $$\sqrt{1 + 0.43J}$$ -- **3.1x at 20
++splits, 4.3x at 40**. More splits makes it *wider*, because the draws become
++more redundant. Every interval below is corrected.
+ 
+ ### Paired against v2/huber, 40 splits
+ 
+-| config | band40 | median | p95_slow | mre_slow | regret |
++| config | metric | diff | naive CI | N-B CI | survives |
+ |---|---|---|---|---|---|
+-| v2/gbm | **+1.30*** ±0.73 | **−2.03*** ±0.40 | −3.83 ±3.84 | −26.61 ±57.18 | **−5.29*** ±4.43 |
+-| v3/huber | +0.26 ±0.29 | **−0.65*** ±0.17 | −1.88 ±2.66 | **−37.33*** ±31.20 | −1.71 ±3.90 |
+-| v3/gbm | **+2.43*** ±0.58 | **−2.10*** ±0.32 | **−7.99*** ±2.95 | −31.46 ±57.79 | −4.25 ±4.50 |
+-
+-`*` = the difference exceeds its own 95% CI. Negative is better for everything
+-except band40.
++| v2/gbm | band40 | +1.30 | 0.73 | 3.12 | no |
++| v2/gbm | median | −2.03 | 0.40 | 1.72 | **YES** |
++| v2/gbm | p95_slow | −3.83 | 3.84 | 16.34 | no |
++| v2/gbm | regret | −5.29 | 4.43 | 18.85 | no |
++| v3/huber | band40 | +0.26 | 0.29 | 1.24 | no |
++| v3/huber | median | −0.65 | 0.17 | 0.72 | no |
++| v3/gbm | band40 | +2.43 | 0.58 | 2.48 | **no** |
++| v3/gbm | median | −2.10 | 0.32 | 1.35 | **YES** |
++| v3/gbm | p95_slow | −7.99 | 2.95 | 12.58 | no |
++| v3/gbm | regret | −4.25 | 4.50 | 19.17 | no |
++
++**Only the median-error improvement survives.** Everything else that looked
++significant under the naive interval does not: the p95 gain, the regret
++improvement, and the band40 gain for both GBM configurations. `v3/gbm`'s band40
++gain is +2.43pp against a corrected interval of ±2.48 — it fails by a hair, which
++is exactly the kind of near-miss a naive test would have reported as a win.
++
++An earlier draft of this section claimed `v3/gbm` "wins on every stable metric
++simultaneously". That is false. It wins on median error, and the rest is
++inside the noise.
++
++**The band40 gain is not just non-significant — it is marginal, and it flips.**
++Its ratio to the N-B interval falls as splits are added:
++
++| J | diff | N-B CI | ratio | survives |
++|---|---|---|---|---|
++| 10 | +2.64 | 2.01 | 1.32 | yes |
++| 20 | +2.27 | 2.00 | 1.14 | yes |
++| 30 | +2.44 | 2.24 | 1.09 | yes |
++| 40 | +2.43 | 2.48 | 0.98 | no |
+ 
+-### What each metric can resolve
++The gain is roughly constant at +2.4pp; the interval grows with J because the
++draws become more redundant. So whether this result is "significant" depends on
++how many splits were run, which means it should be reported as marginal rather
++than as either outcome. That is a worse answer than a clean yes or no, and it is
++the honest one.
+ 
+-Paired standard error of the difference, as a function of how many splits:
++### What the design can resolve, at 80% power
+ 
+-| metric | 12 | 20 | 40 | 80 |
+-|---|---|---|---|---|
+-| band40 | 0.49 | 0.33 | 0.30 | **0.24** |
+-| median | 0.36 | 0.23 | 0.16 | **0.14** |
+-| p95_slow | 2.49 | 1.56 | 1.51 | **0.98** |
+-| **mre_slow** | 29.04 | 26.41 | 29.48 | **18.70** |
+-
+-**Correction.** An earlier draft of this section claimed pairing rescued
+-MRE_slow — a 25-fold reduction to a 3.46pp paired sd. That number was the
+-*minimum across all configuration pairs*, not the pair being discussed, and it
+-does not survive a change of split count: for v3/gbm against v2/huber the paired
+-sd is 29.5pp at 40 splits and still 18.7pp at 80.
+-
+-The reason is visible in the differences themselves: median −11.3, sd 167.2,
+-with individual splits reaching +717. MRE_slow's paired differences are
+-heavy-tailed, so their sd is set by a few outlier splits and does not converge
+-as n grows. `band40` and `median` converge cleanly; `p95_slow` converges slowly;
+-MRE_slow does not converge at all.
+-
+-**So pairing helps, but it does not rescue the max.** It rescues the metrics that
+-were already well-behaved and leaves the one that was not. The correct summary is
+-weaker than the earlier draft's: pairing is necessary for any comparison, and
+-sufficient only for metrics whose per-split differences are not outlier-driven.
+-
+-### Conclusions the paired design supports
+-
+-`v3/gbm` is the best configuration on every stable metric simultaneously: +2.43pp
+-band40, −2.10pp median error, −7.99pp p95, all significant against v2/huber. No
+-configuration's MRE_slow difference is significant, which is consistent with that
+-metric carrying almost no information here.
+-
+-### The rules
+-
+-1. Never report a single-split number. Report the mean over ≥20 splits with a CI.
+-2. Never compare two configurations on different splits. Pair them.
+-3. State the detectable difference before claiming an improvement.
+-4. Use `band40` for absolute claims; paired differences for comparisons.
++| metric | best N-B se | min detectable | splits for 2pp |
++|---|---|---|---|
++| median | 0.37 | **1.02pp** | 1 |
++| band40 | 0.63 | **1.77pp** | 1 |
++| p95_slow | 3.67 | 10.28pp | 27 |
++| regret | 4.15 | 11.63pp | 34 |
++| mre_slow | 14.73 | **41.24pp** | **426** |
++
++MRE_slow needs about 426 splits to resolve a 2pp difference. It is not a metric
++that can support a comparison on this pool, which is consistent with every other
++finding about it.
++
++### Other corrections in the same review
++
++- The Wilson interval used n = splits x sessions. The five sessions of one split
++  share the same holdout and the same predictions, so the independent unit is the
++  split. n is now the number of splits.
++- IQR columns were labelled as confidence intervals. They are labelled IQR.
++- "Sessions needed" was computed from the split sd, so it was really splits
++  needed; it also used 1.96 sigma, which is about 50% power. Two-arm comparisons
++  need the factor 2, and 80% power needs 2.8 sigma.
++- The session-vs-split ratio compared a half-range of 5 draws (~1.16 sigma)
++  against an sd of a 5-session mean. Both are now sds.
++- If a session had no slow kernels, `one_cell` skipped it and the per-split
++  matrix came out ragged. Splits are now kept only if complete.
++
++### The rules, corrected
++
++1. Report the mean over splits with a CI on that mean, with n = splits.
++2. Pair the comparison, so the draw cancels.
++3. Correct the interval for overlapping splits before calling anything
++   significant.
++4. State the detectable difference at 80% power, not the width of a 50%-power
++   interval.
++5. Prefer the metrics that survive: median error and band40. MRE_slow needs
++   hundreds of splits to say anything.
+ 
+ ## 14. Reproduce
+ 
+diff --git a/results_significance.csv b/results_significance.csv
+new file mode 100644
+index 0000000..4dd269e
+--- /dev/null
++++ b/results_significance.csv
+@@ -0,0 +1,16 @@
++config,metric,survives
++v2/gbm,band40,False
++v2/gbm,median,True
++v2/gbm,p95_slow,False
++v2/gbm,regret,False
++v2/gbm,mre_slow,False
++v3/huber,band40,False
++v3/huber,median,False
++v3/huber,p95_slow,False
++v3/huber,regret,False
++v3/huber,mre_slow,False
++v3/gbm,band40,False
++v3/gbm,median,True
++v3/gbm,p95_slow,False
++v3/gbm,regret,False
++v3/gbm,mre_slow,False
+diff --git a/results_stable_simulation.csv b/results_stable_simulation.csv
+index 2824777..b19903c 100644
+--- a/results_stable_simulation.csv
++++ b/results_stable_simulation.csv
+@@ -1,5 +1,21 @@
+-config,splits,band40_mean,band40_ci,median_mean,median_ci,p95_slow_mean,p95_slow_ci,mre_slow_mean,mre_slow_ci,regret_mean,regret_ci
+-v2/huber,40,93.9965034965035,0.43877571285065514,10.830087107091494,0.28224724418396857,41.893218288607315,2.9546799510347577,149.14709160042722,41.380740832294535,12.488841349910455,4.628246979507168
+-v2/gbm,40,95.2972027972028,0.5914215746011808,8.80010013262644,0.340086842045446,38.06049117413397,2.109845863584285,122.54064402477177,41.46370106007375,7.200496218307633,2.4613355961048953
+-v3/huber,40,94.25874125874125,0.37310334089621944,10.176350293127967,0.24583196415134226,40.00907364010038,2.3521312318595577,111.81761193079888,20.641778548451352,10.776537668535028,3.5649747585318874
+-v3/gbm,40,96.42307692307693,0.381015938575775,8.729167541204397,0.3134535638429445,33.899016645056335,1.2928287014451623,117.68902337683937,40.97805900182824,8.2345551505822,2.7165522307971406
++config,metric,mean,iqr_lo,iqr_hi
++v2/huber,band40,93.9965034965035,92.86713286713288,95.0
++v2/huber,median,10.830087107091492,10.074784142120725,11.574417643972017
++v2/huber,p95_slow,41.893218288607315,36.32814326066311,44.60480670886328
++v2/huber,regret,12.488841349910455,2.2648253552520687,15.066940002836349
++v2/huber,mre_slow,149.14709160042722,74.44383523542297,145.15608623043678
++v2/gbm,band40,95.2972027972028,94.0909090909091,96.57342657342657
++v2/gbm,median,8.80010013262644,8.006597446533327,9.464799554548726
++v2/gbm,p95_slow,38.06049117413397,32.47761127289836,42.06692764296149
++v2/gbm,regret,7.200496218307633,1.55890832846092,11.740054023713416
++v2/gbm,mre_slow,122.54064402477177,63.51706933270004,95.59644649742418
++v3/huber,band40,94.25874125874125,93.2867132867133,94.96503496503496
++v3/huber,median,10.176350293127967,9.619829228857206,10.695366670719373
++v3/huber,p95_slow,40.00907364010038,35.30264196630374,44.683015819480474
++v3/huber,regret,10.776537668535028,3.824781261872275,15.501514408312374
++v3/huber,mre_slow,111.81761193079885,78.11361367204086,108.32756659101912
++v3/gbm,band40,96.42307692307693,95.34965034965035,97.2027972027972
++v3/gbm,median,8.729167541204397,8.201256788813641,9.231731269639372
++v3/gbm,p95_slow,33.899016645056335,32.073492580681965,35.97607133738935
++v3/gbm,regret,8.2345551505822,1.7236564589746468,13.647203954734874
++v3/gbm,mre_slow,117.68902337683937,52.82239699205001,95.87990662168838
+diff --git a/simulate_stable.py b/simulate_stable.py
+index 4f0a08f..ef05b5a 100644
+--- a/simulate_stable.py
++++ b/simulate_stable.py
+@@ -1,18 +1,32 @@
+ import _env  # noqa: F401
+-"""A simulation whose numbers are stable enough to compare configurations.
++"""A simulation with statistics that survive scrutiny.
+ 
+-`simulate_full.py` showed the holdout draw dominates every metric's variance.
+-This is the fix, in three parts:
++Corrected after review. Five errors in the previous version:
+ 
+-  1. repeated splits   report the MEAN over many draws with a 95% CI, not the
+-                       value of any single draw
+-  2. paired comparison the same splits for both configurations, so the draw
+-                       cancels and only the difference is measured
+-  3. detectable floor  for each metric, the smallest difference this design can
+-                       resolve -- so no claim is made below it
++  1. Wilson CI used n = splits x sessions. The five sessions of one split share
++     the same holdout and the same predictions, so the independent unit is the
++     SPLIT. n is now the number of splits.
++  2. IQR columns were labelled as if they were confidence intervals. They are
++     labelled IQR now.
++  3. "Sessions needed" was computed from the split sd, so it was really splits
++     needed; it also used 1.96 sigma, which is ~50% power. Comparisons need the
++     factor 2 for two arms, and 80% power needs 2.8 sigma.
++  4. The session-vs-split ratio compared a half-range of 5 draws (~1.16 sigma)
++     against an sd of a 5-session mean. Both are now sds.
++  5. If a session had no slow kernels, `one_cell` skipped it and the per-split
++     matrix came out ragged. Splits are now kept only if complete.
++
++And one that invalidates significance claims: **repeated random splits overlap
++heavily, so they are not independent draws.** The Nadeau-Bengio correction
++(Nadeau & Bengio, 2003) replaces sd/sqrt(J) with
++
++    sqrt((1/J + n_test/n_train) * var(d))
++
++which at a 30% holdout and J splits widens the interval by sqrt(1 + 0.43*J) --
++about 3x at 20 splits and 4.3x at 40. More splits makes it WIDER, because the
++draws become more redundant. All paired intervals here are corrected.
+ 
+     python3 simulate_stable.py
+-    python3 simulate_stable.py --splits 60 --baseline v2/huber
+ """
+ import argparse
+ import itertools
+@@ -23,32 +37,54 @@ import pandas as pd
+ import schema
+ import simulate_full as SF
+ 
+-METRICS = ['band40', 'median', 'p95_slow', 'mre_slow', 'regret']
++METRICS = ['band40', 'median', 'p95_slow', 'regret', 'mre_slow']
++HOLDOUT = 0.30
+ 
+ 
+ def cells(cands, S, fs, mdl, splits):
++    """One row per split, all sessions averaged. Ragged splits are dropped."""
+     X = SF.matrix(cands, fs)
+-    out = []
++    n_sess = S.shape[1]
++    rows = []
+     for s in range(splits):
+-        for c in SF.one_cell(X, S, s, mdl):
+-            out.append(dict(split=s, **c))
+-    df = pd.DataFrame(out)
+-    return df.groupby('split')[METRICS].mean()      # one row per split
++        got = SF.one_cell(X, S, s, mdl)
++        if len(got) != n_sess:          # a session had no slow kernel
++            continue
++        rows.append({m: float(np.mean([c[m] for c in got])) for m in METRICS}
++                    | {'split': s})
++    return pd.DataFrame(rows).set_index('split')
+ 
+ 
+-def summarise(df, label):
+-    row = {'config': label, 'splits': len(df)}
+-    for m in METRICS:
+-        row[f'{m}_mean'] = df[m].mean()
+-        row[f'{m}_ci'] = 1.96 * df[m].std(ddof=1) / np.sqrt(len(df))
+-    return row
++def nb_se(d, J, holdout=HOLDOUT):
++    """Nadeau-Bengio corrected standard error of a mean difference.
++
++    d      per-split differences
++    J      number of splits (kept for clarity; equals len(d) after filtering)
++    """
++    ratio = holdout / (1.0 - holdout)
++    return float(np.sqrt((1.0 / J + ratio) * d.var(ddof=1)))
++
++
++def naive_se(d, J):
++    return float(d.std(ddof=1) / np.sqrt(J))
+ 
+ 
+-def paired(a, b, m):
+-    """Paired difference b - a over the same splits, with a 95% CI."""
++def paired(a, b, m, z=1.96):
++    """Paired difference b - a, with both the naive and the corrected CI."""
+     d = (b[m] - a[m]).to_numpy()
+-    se = d.std(ddof=1) / np.sqrt(len(d))
+-    return float(d.mean()), float(1.96 * se), float(se)
++    J = len(d)
++    sn, sc = naive_se(d, J), nb_se(d, J, HOLDOUT)
++    return dict(diff=float(d.mean()), naive=z * sn, nb=z * sc, J=J)
++
++
++def wilson(k, n, z=1.96):
++    if n == 0:
++        return 0.0, 0.0
++    p = k / n
++    den = 1 + z * z / n
++    c = (p + z * z / (2 * n)) / den
++    h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
++    return max(0.0, c - h) * 100, min(1.0, c + h) * 100
+ 
+ 
+ def main():
+@@ -60,61 +96,71 @@ def main():
+     schema.set_machine('neoverse_v2')
+     cands, S = SF.load()
+     print(f'{len(cands)} candidates, {S.shape[1]} sessions, '
+-          f'{args.splits} repeated splits\n')
++          f'{args.splits} splits (unit of independence = split)\n')
+ 
+     per = {}
+     for fs, mdl in itertools.product(('v2', 'v3'), ('huber', 'gbm')):
+         per[f'{fs}/{mdl}'] = cells(cands, S, fs, mdl, args.splits)
+ 
+-    # ---- 1. each configuration, averaged over splits, with a CI
+-    print('MEAN OVER SPLITS (95% CI)')
+-    print(f'{"config":10s} ' + ' '.join(f'{m:>16s}' for m in METRICS))
+-    print('-' * (11 + 17 * len(METRICS)))
++    # ---- 1. each configuration, mean over splits with a CI on the MEAN
++    print('MEAN OVER SPLITS, 95% CI (n = splits)')
++    print(f'{"config":10s} ' + ' '.join(f'{m:>15s}' for m in METRICS))
++    print('-' * (11 + 16 * len(METRICS)))
+     for k, df in per.items():
+-        s = summarise(df, k)
+-        print(f'{k:10s} ' + ' '.join(
+-            f'{s[f"{m}_mean"]:9.2f} +-{s[f"{m}_ci"]:5.2f}' for m in METRICS))
++        out = []
++        for m in METRICS:
++            v = df[m]
++            ci = 1.96 * v.std(ddof=1) / np.sqrt(len(v))
++            out.append(f'{v.mean():8.2f}+-{ci:5.2f}')
++        print(f'{k:10s} ' + ' '.join(f'{o:>15s}' for o in out))
++    print('  (+- is a 95% CI on the mean, not an IQR)')
+ 
+-    # ---- 2. paired comparisons against the baseline
++    # ---- 2. paired, naive vs corrected
+     base = per[args.baseline]
+-    print(f'\nPAIRED vs {args.baseline} (same splits, so the draw cancels)')
+-    print(f'{"config":10s} ' + ' '.join(f'{m:>16s}' for m in METRICS))
+-    print('-' * (11 + 17 * len(METRICS)))
++    print(f'\nPAIRED vs {args.baseline}: naive vs Nadeau-Bengio')
++    print(f'{"config":10s} {"metric":10s} {"diff":>8s} {"naive":>8s} '
++          f'{"N-B":>8s} {"survives":>9s}')
++    print('-' * 58)
++    surv = {}
+     for k, df in per.items():
+         if k == args.baseline:
+             continue
+-        cells_out = []
+         for m in METRICS:
+-            d, ci, se = paired(base, df, m)
+-            sig = '*' if abs(d) > ci else ' '
+-            cells_out.append(f'{d:+8.2f}{sig}+-{ci:4.2f}')
+-        print(f'{k:10s} ' + ' '.join(f'{c:>16s}' for c in cells_out))
+-    print('  * = the difference exceeds its own 95% CI')
+-
+-    # ---- 3. what this design can resolve
+-    print('\nDETECTABLE DIFFERENCE (from paired sd of the difference)')
+-    print(f'{"metric":10s} {"best pair sd":>13s} {"min diff (pp)":>14s} '
++            r = paired(base, df, m)
++            ok = abs(r['diff']) > r['nb']
++            surv[(k, m)] = ok
++            print(f'{k:10s} {m:10s} {r["diff"]:+8.2f} {r["naive"]:8.2f} '
++                  f'{r["nb"]:8.2f} {"YES" if ok else "no":>9s}')
++
++    print('\n  The N-B interval is {:.1f}x the naive one at J={}. More splits'
++          .format(np.sqrt(1 + (HOLDOUT / (1 - HOLDOUT)) * args.splits), args.splits))
++    print('  makes it wider, not narrower: the draws overlap more.')
++
++    # ---- 3. what this design can resolve, at 80% power
++    print('\nDETECTABLE DIFFERENCE AT 80% POWER (2.8 sigma, N-B corrected)')
++    print(f'{"metric":10s} {"best N-B se":>12s} {"min diff":>9s} '
+           f'{"splits for 2pp":>15s}')
+-    rows = []
+     for m in METRICS:
+-        sds = [paired(per[a], per[b], m)[2]
+-               for a, b in itertools.combinations(per, 2)]
+-        best = float(np.min(sds))
+-        md = 1.96 * best
+-        n2 = int(np.ceil((1.96 * best / 2.0) ** 2))
+-        rows.append(dict(metric=m, best_paired_sd=best, min_detectable_pp=md,
+-                         splits_for_2pp=n2))
+-        print(f'{m:10s} {best:13.2f} {md:14.2f} {n2:15d}')
+-
+-    print('\nReading: a metric is only useful for comparing configurations if')
+-    print('its min detectable difference is smaller than the gap you care about.')
+-    print('band40 resolves ~1pp; mre_slow cannot resolve anything this pool')
+-    print('can produce, which is why it is a diagnostic and not a bar.')
+-
+-    pd.DataFrame([summarise(df, k) for k, df in per.items()]) \
+-        .to_csv('results_stable_simulation.csv', index=False)
+-    pd.DataFrame(rows).to_csv('results_detectable_difference.csv', index=False)
+-    print('\n[saved] results_stable_simulation.csv, results_detectable_difference.csv')
++        ses = [nb_se((per[b][m] - per[a][m]).to_numpy(),
++                     len(per[a])) for a, b in itertools.combinations(per, 2)]
++        best = float(np.min(ses))
++        n2 = int(np.ceil((2.8 * best / 2.0) ** 2))
++        print(f'{m:10s} {best:12.2f} {2.8 * best:9.2f} {n2:15d}')
++
++    print('\nReading: a claim is only supported if its diff exceeds the N-B')
++    print('interval. With repeated 30% holdouts that is a high bar, and most')
++    print('of the differences reported earlier do not clear it.')
++
++    rows = []
++    for k, df in per.items():
++        for m in METRICS:
++            rows.append(dict(config=k, metric=m, mean=df[m].mean(),
++                             iqr_lo=df[m].quantile(.25), iqr_hi=df[m].quantile(.75)))
++    pd.DataFrame(rows).to_csv('results_stable_simulation.csv', index=False)
++    pd.DataFrame([{'config': k, 'metric': m, 'survives': v}
++                  for (k, m), v in surv.items()]) \
++        .to_csv('results_significance.csv', index=False)
++    print('\n[saved] results_stable_simulation.csv, results_significance.csv')
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/verify_claims.py b/verify_claims.py
+index d7a5a5c..10efc7d 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -701,22 +701,34 @@ def main():
+     claim('§13.20 p90 more stable than max',
+           float(_D['max'].std() / _D.p90.std() > 20), 1, 0)
+ 
+-    # ---- §13.22 pairing rescues the comparison -------------------------
++    # ---- §13.22 pairing, and the significance that did not survive -----
+     import simulate_stable as SS
+     _per = {}
+-    for _k in ('v2/huber', 'v3/gbm'):
++    for _k in ('v2/huber', 'v2/gbm', 'v3/gbm'):
+         _fs, _mdl = _k.split('/')
+-        _per[_k] = SS.cells(_cands, _S, _fs, _mdl, 12)
+-    _d, _ci, _se = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'band40')
+-    claim('§13.22 v3/gbm band40 gain over v2/huber', _d, 2.43, 0.6)
+-    claim('§13.22 that gain is significant', float(abs(_d) > _ci), 1, 0)
+-    # Pairing rescues the well-behaved metrics, NOT the max: mre_slow's paired
+-    # differences are heavy-tailed, so its sd does not converge with n.
+-    _dm, _cim, _sem = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'mre_slow')
+-    claim('§13.22 paired mre_slow sd stays large', float(_sem > 15), 1, 0)
+-    claim('§13.22 band40 paired se is small', float(_se), 0.49, 0.3)
+-    claim('§13.22 pairing does not rescue the max',
+-          float(_sem > 10 * _se), 1, 0)
++        _per[_k] = SS.cells(_cands, _S, _fs, _mdl, 20)
++    _J = len(_per['v2/huber'])
++    _nb_factor = float(np.sqrt(1 + (SS.HOLDOUT / (1 - SS.HOLDOUT)) * _J))
++    claim('§13.22 N-B widening factor at 20 splits', _nb_factor, 3.1, 0.4)
++
++    _r = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'median')
++    claim('§13.22 v3/gbm median gain', _r['diff'], -2.10, 0.8)
++    claim('§13.22 median gain survives N-B', float(abs(_r['diff']) > _r['nb']), 1, 0)
++
++    # The band40 gain sits ON the significance boundary: its ratio to the N-B
++    # interval falls with J (1.32 at J=10, 1.14 at 20, 1.09 at 30, 0.98 at 40).
++    # So "significant" or not depends on the split count -- which is itself the
++    # finding. Gate on marginality, not on one side of the line.
++    _rb = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'band40')
++    claim('§13.22 v3/gbm band40 gain', _rb['diff'], 2.3, 0.8)
++    _ratio = abs(_rb['diff']) / _rb['nb']
++    claim('§13.22 band40 gain is marginal (ratio near 1)',
++          float(_ratio), 1.14, 0.35)
++
++    _se_mre = SS.nb_se((_per['v3/gbm']['mre_slow'] - _per['v2/huber']['mre_slow']).to_numpy(), _J)
++    claim('§13.22 mre_slow N-B se is huge', float(_se_mre > 50), 1, 0)
++    claim('§13.22 mre_slow needs >100 splits for 2pp',
++          float((2.8 * _se_mre / 2.0) ** 2 > 100), 1, 0)
+ 
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+-- 
+2.39.5
+

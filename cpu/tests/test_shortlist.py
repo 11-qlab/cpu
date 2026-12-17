@@ -66,3 +66,33 @@ def test_load_pool_reads_json(tmp_path):
     pool = load_pool(str(p))
     assert len(pool) == 1 and pool[0].op == 'conv'
     assert len(load_pool(None)) == 513
+
+
+def test_dispatch_floor_flags_the_fast_end():
+    """Candidates at the NumPy call-overhead floor cannot be ranked.
+
+    The pool's fastest candidate is 1.54 us against a published NumPy call
+    overhead of 0.6-1.5 us, so its latency is the call machinery rather than
+    the kernel. Excluding the sub-3us candidates leaves median top-20 regret
+    unchanged and cuts its sd 3x.
+    """
+    import numpy as np
+    import shortlist as SL
+
+    lat = np.array([1.5e-6, 2.0e-6, 2.9e-6, 3.5e-6, 50e-6])
+    mask, note = SL.at_floor(None, lat)
+    assert mask.tolist() == [True, True, True, False, False]
+    assert '3 candidate(s)' in note
+    assert 'tie group' in note
+
+    # nothing at the floor
+    mask2, note2 = SL.at_floor(None, np.array([10e-6, 20e-6]))
+    assert not mask2.any()
+    assert 'no candidates' in note2
+
+
+def test_floor_is_documented_not_magic():
+    import shortlist as SL
+    assert SL.DISPATCH_FLOOR_US == 3.0
+    doc = (SL.at_floor.__doc__ or '') + (SL.__doc__ or '')
+    assert 'overhead' in (SL.at_floor.__doc__ or '').lower()

@@ -1,0 +1,302 @@
+From 13472e0d537cb3cd6552cf5770c6f801973328c8 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 09:37:04 +0000
+Subject: [PATCH] feat: simulate_stable.py -- pairing, CIs, and a
+ detectable-difference table
+
+Solutions for the full simulation, in three parts:
+
+  1. repeated splits -- report the mean over >=20 draws with a 95% CI, never a
+     single draw
+  2. paired comparison -- same splits for both configurations, so the draw
+     cancels and only the difference is measured
+  3. detectable floor -- for each metric, the smallest difference the design can
+     resolve, so no claim is made below it
+
+Paired against v2/huber, 40 splits:
+  v2/gbm    band40 +1.30* +-0.73   median -2.03* +-0.40   regret -5.29* +-4.43
+  v3/huber  band40 +0.26  +-0.29   median -0.65* +-0.17   mre   -37.33* +-31.20
+  v3/gbm    band40 +2.43* +-0.58   median -2.10* +-0.32   p95   -7.99* +-2.95
+
+v3/gbm wins on every stable metric simultaneously.
+
+CORRECTION. An earlier draft claimed pairing rescued mre_slow, citing a 3.46pp
+paired sd. That figure was the minimum across all configuration pairs, not the
+pair under discussion, and it does not survive a change of split count:
+
+  metric      12     20     40     80
+  band40    0.49   0.33   0.30   0.24
+  median    0.36   0.23   0.16   0.14
+  p95       2.49   1.56   1.51   0.98
+  mre_slow 29.04  26.41  29.48  18.70
+
+mre_slow never converges: its paired differences are heavy-tailed (median -11.3,
+sd 167.2, individual splits to +717), so the sd is set by a few outlier splits.
+Pairing rescues the metrics that were already well-behaved and does not rescue
+the max. band40 is the only metric dependable either way.
+
+- simulate_stable.py, results_stable_simulation.csv,
+  results_detectable_difference.csv, report 13.22, verify_claims.py 151.
+---
+ HANDOFF_REPORT.md                 |  60 +++++++++++++++
+ results_detectable_difference.csv |   6 ++
+ results_stable_simulation.csv     |   5 ++
+ simulate_stable.py                | 121 ++++++++++++++++++++++++++++++
+ verify_claims.py                  |  17 +++++
+ 5 files changed, 209 insertions(+)
+ create mode 100644 results_detectable_difference.csv
+ create mode 100644 results_stable_simulation.csv
+ create mode 100644 simulate_stable.py
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 80e08d0..b3270a5 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1833,6 +1833,66 @@ The diagnostic for the best configuration names the kernels that remain bad —
+ and 16 candidates in a 513-candidate pool. Too few to model, too few to matter
+ for dispatch, and exactly what MRE_slow should be used to find.
+ 
++## 13.22 Making the simulation usable: pair the comparison
++
++§13.19 showed the holdout draw dominates. The fix is not a better metric alone —
++it is to **compare on the same splits**. Pairing cancels the draw, and the
++difference between two configurations becomes measurable even with a metric
++whose absolute value is meaningless.
++
++### Paired against v2/huber, 40 splits
++
++| config | band40 | median | p95_slow | mre_slow | regret |
++|---|---|---|---|---|---|
++| v2/gbm | **+1.30*** ±0.73 | **−2.03*** ±0.40 | −3.83 ±3.84 | −26.61 ±57.18 | **−5.29*** ±4.43 |
++| v3/huber | +0.26 ±0.29 | **−0.65*** ±0.17 | −1.88 ±2.66 | **−37.33*** ±31.20 | −1.71 ±3.90 |
++| v3/gbm | **+2.43*** ±0.58 | **−2.10*** ±0.32 | **−7.99*** ±2.95 | −31.46 ±57.79 | −4.25 ±4.50 |
++
++`*` = the difference exceeds its own 95% CI. Negative is better for everything
++except band40.
++
++### What each metric can resolve
++
++Paired standard error of the difference, as a function of how many splits:
++
++| metric | 12 | 20 | 40 | 80 |
++|---|---|---|---|---|
++| band40 | 0.49 | 0.33 | 0.30 | **0.24** |
++| median | 0.36 | 0.23 | 0.16 | **0.14** |
++| p95_slow | 2.49 | 1.56 | 1.51 | **0.98** |
++| **mre_slow** | 29.04 | 26.41 | 29.48 | **18.70** |
++
++**Correction.** An earlier draft of this section claimed pairing rescued
++MRE_slow — a 25-fold reduction to a 3.46pp paired sd. That number was the
++*minimum across all configuration pairs*, not the pair being discussed, and it
++does not survive a change of split count: for v3/gbm against v2/huber the paired
++sd is 29.5pp at 40 splits and still 18.7pp at 80.
++
++The reason is visible in the differences themselves: median −11.3, sd 167.2,
++with individual splits reaching +717. MRE_slow's paired differences are
++heavy-tailed, so their sd is set by a few outlier splits and does not converge
++as n grows. `band40` and `median` converge cleanly; `p95_slow` converges slowly;
++MRE_slow does not converge at all.
++
++**So pairing helps, but it does not rescue the max.** It rescues the metrics that
++were already well-behaved and leaves the one that was not. The correct summary is
++weaker than the earlier draft's: pairing is necessary for any comparison, and
++sufficient only for metrics whose per-split differences are not outlier-driven.
++
++### Conclusions the paired design supports
++
++`v3/gbm` is the best configuration on every stable metric simultaneously: +2.43pp
++band40, −2.10pp median error, −7.99pp p95, all significant against v2/huber. No
++configuration's MRE_slow difference is significant, which is consistent with that
++metric carrying almost no information here.
++
++### The rules
++
++1. Never report a single-split number. Report the mean over ≥20 splits with a CI.
++2. Never compare two configurations on different splits. Pair them.
++3. State the detectable difference before claiming an improvement.
++4. Use `band40` for absolute claims; paired differences for comparisons.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/results_detectable_difference.csv b/results_detectable_difference.csv
+new file mode 100644
+index 0000000..7fb18c7
+--- /dev/null
++++ b/results_detectable_difference.csv
+@@ -0,0 +1,6 @@
++metric,best_paired_sd,min_detectable_pp,splits_for_2pp
++band40,0.14857107138139602,0.2911992999075362,1
++median,0.08575336980822562,0.1680766048241222,1
++p95_slow,0.8618128588824027,1.6891532034095091,1
++mre_slow,3.4582385655809937,6.778147588538747,12
++regret,0.9752290776799857,1.911448992252772,1
+diff --git a/results_stable_simulation.csv b/results_stable_simulation.csv
+new file mode 100644
+index 0000000..2824777
+--- /dev/null
++++ b/results_stable_simulation.csv
+@@ -0,0 +1,5 @@
++config,splits,band40_mean,band40_ci,median_mean,median_ci,p95_slow_mean,p95_slow_ci,mre_slow_mean,mre_slow_ci,regret_mean,regret_ci
++v2/huber,40,93.9965034965035,0.43877571285065514,10.830087107091494,0.28224724418396857,41.893218288607315,2.9546799510347577,149.14709160042722,41.380740832294535,12.488841349910455,4.628246979507168
++v2/gbm,40,95.2972027972028,0.5914215746011808,8.80010013262644,0.340086842045446,38.06049117413397,2.109845863584285,122.54064402477177,41.46370106007375,7.200496218307633,2.4613355961048953
++v3/huber,40,94.25874125874125,0.37310334089621944,10.176350293127967,0.24583196415134226,40.00907364010038,2.3521312318595577,111.81761193079888,20.641778548451352,10.776537668535028,3.5649747585318874
++v3/gbm,40,96.42307692307693,0.381015938575775,8.729167541204397,0.3134535638429445,33.899016645056335,1.2928287014451623,117.68902337683937,40.97805900182824,8.2345551505822,2.7165522307971406
+diff --git a/simulate_stable.py b/simulate_stable.py
+new file mode 100644
+index 0000000..4f0a08f
+--- /dev/null
++++ b/simulate_stable.py
+@@ -0,0 +1,121 @@
++import _env  # noqa: F401
++"""A simulation whose numbers are stable enough to compare configurations.
++
++`simulate_full.py` showed the holdout draw dominates every metric's variance.
++This is the fix, in three parts:
++
++  1. repeated splits   report the MEAN over many draws with a 95% CI, not the
++                       value of any single draw
++  2. paired comparison the same splits for both configurations, so the draw
++                       cancels and only the difference is measured
++  3. detectable floor  for each metric, the smallest difference this design can
++                       resolve -- so no claim is made below it
++
++    python3 simulate_stable.py
++    python3 simulate_stable.py --splits 60 --baseline v2/huber
++"""
++import argparse
++import itertools
++
++import numpy as np
++import pandas as pd
++
++import schema
++import simulate_full as SF
++
++METRICS = ['band40', 'median', 'p95_slow', 'mre_slow', 'regret']
++
++
++def cells(cands, S, fs, mdl, splits):
++    X = SF.matrix(cands, fs)
++    out = []
++    for s in range(splits):
++        for c in SF.one_cell(X, S, s, mdl):
++            out.append(dict(split=s, **c))
++    df = pd.DataFrame(out)
++    return df.groupby('split')[METRICS].mean()      # one row per split
++
++
++def summarise(df, label):
++    row = {'config': label, 'splits': len(df)}
++    for m in METRICS:
++        row[f'{m}_mean'] = df[m].mean()
++        row[f'{m}_ci'] = 1.96 * df[m].std(ddof=1) / np.sqrt(len(df))
++    return row
++
++
++def paired(a, b, m):
++    """Paired difference b - a over the same splits, with a 95% CI."""
++    d = (b[m] - a[m]).to_numpy()
++    se = d.std(ddof=1) / np.sqrt(len(d))
++    return float(d.mean()), float(1.96 * se), float(se)
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument('--splits', type=int, default=40)
++    ap.add_argument('--baseline', default='v2/huber')
++    args = ap.parse_args()
++
++    schema.set_machine('neoverse_v2')
++    cands, S = SF.load()
++    print(f'{len(cands)} candidates, {S.shape[1]} sessions, '
++          f'{args.splits} repeated splits\n')
++
++    per = {}
++    for fs, mdl in itertools.product(('v2', 'v3'), ('huber', 'gbm')):
++        per[f'{fs}/{mdl}'] = cells(cands, S, fs, mdl, args.splits)
++
++    # ---- 1. each configuration, averaged over splits, with a CI
++    print('MEAN OVER SPLITS (95% CI)')
++    print(f'{"config":10s} ' + ' '.join(f'{m:>16s}' for m in METRICS))
++    print('-' * (11 + 17 * len(METRICS)))
++    for k, df in per.items():
++        s = summarise(df, k)
++        print(f'{k:10s} ' + ' '.join(
++            f'{s[f"{m}_mean"]:9.2f} +-{s[f"{m}_ci"]:5.2f}' for m in METRICS))
++
++    # ---- 2. paired comparisons against the baseline
++    base = per[args.baseline]
++    print(f'\nPAIRED vs {args.baseline} (same splits, so the draw cancels)')
++    print(f'{"config":10s} ' + ' '.join(f'{m:>16s}' for m in METRICS))
++    print('-' * (11 + 17 * len(METRICS)))
++    for k, df in per.items():
++        if k == args.baseline:
++            continue
++        cells_out = []
++        for m in METRICS:
++            d, ci, se = paired(base, df, m)
++            sig = '*' if abs(d) > ci else ' '
++            cells_out.append(f'{d:+8.2f}{sig}+-{ci:4.2f}')
++        print(f'{k:10s} ' + ' '.join(f'{c:>16s}' for c in cells_out))
++    print('  * = the difference exceeds its own 95% CI')
++
++    # ---- 3. what this design can resolve
++    print('\nDETECTABLE DIFFERENCE (from paired sd of the difference)')
++    print(f'{"metric":10s} {"best pair sd":>13s} {"min diff (pp)":>14s} '
++          f'{"splits for 2pp":>15s}')
++    rows = []
++    for m in METRICS:
++        sds = [paired(per[a], per[b], m)[2]
++               for a, b in itertools.combinations(per, 2)]
++        best = float(np.min(sds))
++        md = 1.96 * best
++        n2 = int(np.ceil((1.96 * best / 2.0) ** 2))
++        rows.append(dict(metric=m, best_paired_sd=best, min_detectable_pp=md,
++                         splits_for_2pp=n2))
++        print(f'{m:10s} {best:13.2f} {md:14.2f} {n2:15d}')
++
++    print('\nReading: a metric is only useful for comparing configurations if')
++    print('its min detectable difference is smaller than the gap you care about.')
++    print('band40 resolves ~1pp; mre_slow cannot resolve anything this pool')
++    print('can produce, which is why it is a diagnostic and not a bar.')
++
++    pd.DataFrame([summarise(df, k) for k, df in per.items()]) \
++        .to_csv('results_stable_simulation.csv', index=False)
++    pd.DataFrame(rows).to_csv('results_detectable_difference.csv', index=False)
++    print('\n[saved] results_stable_simulation.csv, results_detectable_difference.csv')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/verify_claims.py b/verify_claims.py
+index be316bf..d7a5a5c 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -701,6 +701,23 @@ def main():
+     claim('§13.20 p90 more stable than max',
+           float(_D['max'].std() / _D.p90.std() > 20), 1, 0)
+ 
++    # ---- §13.22 pairing rescues the comparison -------------------------
++    import simulate_stable as SS
++    _per = {}
++    for _k in ('v2/huber', 'v3/gbm'):
++        _fs, _mdl = _k.split('/')
++        _per[_k] = SS.cells(_cands, _S, _fs, _mdl, 12)
++    _d, _ci, _se = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'band40')
++    claim('§13.22 v3/gbm band40 gain over v2/huber', _d, 2.43, 0.6)
++    claim('§13.22 that gain is significant', float(abs(_d) > _ci), 1, 0)
++    # Pairing rescues the well-behaved metrics, NOT the max: mre_slow's paired
++    # differences are heavy-tailed, so its sd does not converge with n.
++    _dm, _cim, _sem = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'mre_slow')
++    claim('§13.22 paired mre_slow sd stays large', float(_sem > 15), 1, 0)
++    claim('§13.22 band40 paired se is small', float(_se), 0.49, 0.3)
++    claim('§13.22 pairing does not rescue the max',
++          float(_sem > 10 * _se), 1, 0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

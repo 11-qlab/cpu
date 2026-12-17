@@ -1,0 +1,3 @@
+bar,relative_error_bar,n_candidates,n_intervals_disjoint,fraction_disjoint,n_pair_discrepancy_gt_bar,interpretation
+target_40pct,0.4,106,0,0.0,9,all paired label intervals overlap; this does not prove model attainability
+fallback_120pct,1.2,106,0,0.0,0,all paired label intervals overlap; this does not prove model attainability

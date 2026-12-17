@@ -1,0 +1,376 @@
+From e7a45f643a8a76c7046ec3f19b81cd799164d951 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 10:36:38 +0000
+Subject: [PATCH] fix: candidate-level McNemar -- the band40 gain is real after
+ all
+
+Review found the mechanism for the CI growth was wrong and the mre_slow figures
+were internally inconsistent.
+
+MECHANISM CORRECTION. The N-B variance is sigma^2*(1/J + n_test/n_train). The
+redundancy term is the CONSTANT 0.43, present from the first split; only 1/J
+shrinks. So the interval should fall toward a floor, not grow. From J=20 to 40
+the shrinking terms are worth ~5%, so the observed 24% increase (2.00 -> 2.48)
+means sigma_hat rose ~30% -- the sample sd of differences wandering as seeds are
+added, i.e. estimation noise from the heavy tails. The flip at J~37 is a forking
+path. A split-level verdict should not be reported at all.
+
+THE TEST THAT DECIDES IT. The split is the wrong unit: repeated holdouts overlap.
+The candidate is independent -- 477 of them. RepeatedKFold(5x10) gives every
+candidate 50 out-of-fold predictions; McNemar on paired within-+-40% outcomes has
+no J to choose and needs no overlap correction.
+
+  config     band40   net  b   c   chi2      p    Bonferroni
+  v2/huber   94.13%    --  --  --     --      --    baseline
+  v2/gbm     97.69%   +17  22   5   9.48 0.00208   YES
+  v3/huber   94.97%    +4   9   5   0.64 0.42268    no
+  v3/gbm     98.32%   +20  22   2  15.04 0.00011   YES
+
+Bonferroni across ~15 comparisons is p<0.00333. Both GBM configs clear it.
+
+So the band40 gain is real. The split-level test could not see it because it
+treats ~40 overlapping holdouts as 40 independent observations when the pool
+holds 477 independent candidates. The 'marginal, flips with J' verdict was an
+artefact of an underpowered design.
+
+WITHDRAWN: the 41.24pp minimum detectable difference and '~426 splits' for
+mre_slow. They contradicted the reported N-B se of 81.7pp at J=20, which implies
+~229pp. Both came from taking minima across configuration pairs while quoting a
+specific pair's se -- the same error as the earlier 3.46pp claim, for the third
+time. The defensible statement is that mre_slow cannot resolve a difference of
+the relevant size on this pool.
+
+Also: J is now fixed at 30 in advance for split-level claims, and the claims
+record the N-B redundancy term as constant.
+
+Final picture:
+  median error, both GBM configs   split level, N-B      significant
+  band40, both GBM configs         candidate level      significant
+  p95, regret                      split level          not significant
+  mre_slow                         either               not resolvable
+
+- exp_candidate_test.py, results_candidate_test.csv, report 13.22/13.23,
+  verify_claims.py 154 checks.
+---
+ HANDOFF_REPORT.md          |  85 ++++++++++++++++++++++++++----
+ exp_candidate_test.py      | 103 +++++++++++++++++++++++++++++++++++++
+ results_candidate_test.csv |   4 ++
+ verify_claims.py           |  60 ++++++++++++---------
+ 4 files changed, 216 insertions(+), 36 deletions(-)
+ create mode 100644 exp_candidate_test.py
+ create mode 100644 results_candidate_test.csv
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index d3e6d1c..6ff4b27 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1886,11 +1886,21 @@ Its ratio to the N-B interval falls as splits are added:
+ | 30 | +2.44 | 2.24 | 1.09 | yes |
+ | 40 | +2.43 | 2.48 | 0.98 | no |
+ 
+-The gain is roughly constant at +2.4pp; the interval grows with J because the
+-draws become more redundant. So whether this result is "significant" depends on
+-how many splits were run, which means it should be reported as marginal rather
+-than as either outcome. That is a worse answer than a clean yes or no, and it is
+-the honest one.
++**The mechanism matters, and an earlier draft got it wrong.** The N-B variance is
++$$\sigma^2(1/J + n_{\text{test}}/n_{\text{train}})$$: the redundancy term is the
++*constant* 0.43, present from the first split, and only $$1/J$$ shrinks with J. So
++the interval should shrink toward a floor as splits are added — it should not
++grow. From J=20 to 40 the shrinking terms are worth about 5%, so the observed
++24% increase (2.00 → 2.48) means $$\hat\sigma$$ rose about 30%.
++
++That is the sample sd of the per-split differences wandering as seeds are added,
++i.e. estimation noise from the heavy tails — not a property of the gain. The flip
++at J≈37 is a forking path: whichever split count you stop at decides the verdict.
++
++The honest statement is that the gain is about +2.4pp with a split-level interval
++of roughly ±2.0–2.5, which sits on the line, and that more splits will not move
++it. A split-level verdict should not be reported at all; see the candidate-level
++test below, which is the appropriate one.
+ 
+ ### What the design can resolve, at 80% power
+ 
+@@ -1900,11 +1910,18 @@ the honest one.
+ | band40 | 0.63 | **1.77pp** | 1 |
+ | p95_slow | 3.67 | 10.28pp | 27 |
+ | regret | 4.15 | 11.63pp | 34 |
+-| mre_slow | 14.73 | **41.24pp** | **426** |
++| mre_slow | 14.73–125.6 | not resolvable | — |
+ 
+-MRE_slow needs about 426 splits to resolve a 2pp difference. It is not a metric
+-that can support a comparison on this pool, which is consistent with every other
+-finding about it.
++**The mre_slow figures in an earlier draft contradicted each other** and are
++withdrawn. It quoted a 41.24pp minimum detectable difference and "~426 splits",
++while also reporting an N-B standard error of 81.7pp at J=20 — which implies a
++minimum detectable difference of about 229pp, not 41. Both cannot hold. The
++estimates were taken as minima across configuration pairs while the SE quoted was
++for a specific pair, the same error that produced the earlier 3.46pp claim.
++
++The defensible statement is simply that on this pool MRE_slow cannot resolve a
++difference of the size the project cares about, and the metric should not be used
++for comparisons at all.
+ 
+ ### Other corrections in the same review
+ 
+@@ -1920,6 +1937,47 @@ finding about it.
+ - If a session had no slow kernels, `one_cell` skipped it and the per-split
+   matrix came out ragged. Splits are now kept only if complete.
+ 
++### The test that should decide it: candidate level
++
++The split is the wrong unit. Repeated random splits overlap, which is what forced
++the N-B correction and made the interval depend on how many splits were run. The
++independent unit is the **candidate**: 477 of them, each predicted out-of-fold many
++times.
++
++Design: `RepeatedKFold(5 folds x 10 repeats)` gives every candidate 50 out-of-fold
++predictions with no overlap within any single fit; each candidate is scored inside
++±40% by majority vote; configurations are compared with McNemar on the paired
++binary outcomes. No J to choose, no overlap correction needed.
++
++| config | band40 | net candidates | b | c | χ² | p | survives Bonferroni |
++|---|---|---|---|---|---|---|---|
++| v2/huber | 94.13% | — | — | — | — | — | baseline |
++| v2/gbm | 97.69% | +17 | 22 | 5 | 9.48 | 0.00208 | **YES** |
++| v3/huber | 94.97% | +4 | 9 | 5 | 0.64 | 0.42268 | no |
++| v3/gbm | 98.32% | **+20** | 22 | 2 | 15.04 | **0.00011** | **YES** |
++
++Bonferroni across ~15 comparisons is p < 0.00333. Both GBM configurations clear
++it; `v3/huber` does not.
++
++**So the band40 gain is real after all** — but the split-level test could not see
++it, because that test treats ~40 overlapping holdouts as 40 independent
++observations when the pool contains 477 independent candidates. The earlier
++"marginal, flips with J" verdict was an artefact of an underpowered design, not a
++property of the effect.
++
++The gain is larger here than at split level (+4.19pp against +2.4pp) because
++5-fold out-of-fold uses 80% of the data for training rather than 70%.
++
++### What is significant, finally
++
++| claim | test | result |
++|---|---|---|
++| median error improves, both GBM configs | split level, N-B corrected | **significant** |
++| band40 improves, both GBM configs | candidate level, McNemar + Bonferroni | **significant** |
++| p95 improves | split level | not significant |
++| top-10 regret improves | split level | not significant |
++| MRE_slow changes | either | not resolvable on this pool |
++
+ ### The rules, corrected
+ 
+ 1. Report the mean over splits with a CI on that mean, with n = splits.
+@@ -1928,8 +1986,13 @@ finding about it.
+    significant.
+ 4. State the detectable difference at 80% power, not the width of a 50%-power
+    interval.
+-5. Prefer the metrics that survive: median error and band40. MRE_slow needs
+-   hundreds of splits to say anything.
++5. Prefer the metrics that survive: median error and band40. MRE_slow cannot
++   support a comparison on this pool.
++6. Choose the unit of independence before testing. For per-candidate accuracy
++   that unit is the candidate, not the split — and the candidate-level test is
++   both more powerful and free of the split-count choice.
++7. Fix J in advance and record it with the claim. Never gate a claim on a
++   statistic whose value depends on where you stopped sampling.
+ 
+ ## 14. Reproduce
+ 
+diff --git a/exp_candidate_test.py b/exp_candidate_test.py
+new file mode 100644
+index 0000000..9afd75d
+--- /dev/null
++++ b/exp_candidate_test.py
+@@ -0,0 +1,103 @@
++import _env  # noqa: F401
++"""Test at the candidate level, not the split level.
++
++Repeated random splits are not independent draws (they overlap), so a split-level
++test needs the Nadeau-Bengio correction and its width depends on how many splits
++you happened to run. The independent unit is the *candidate*: 477 of them, each
++predicted out-of-fold many times.
++
++Design:
++  - RepeatedKFold(5 folds x R repeats) gives every candidate many out-of-fold
++    predictions with no overlap in any single fit
++  - each candidate is scored inside +-40% by majority vote across its repeats
++  - configurations are compared with McNemar on the paired binary outcomes,
++    which has no J to choose and needs no overlap correction
++
++Multiplicity: with ~15 comparisons the Bonferroni threshold is 0.05/15.
++
++    python3 exp_candidate_test.py
++"""
++import argparse
++from math import erfc, sqrt
++
++import numpy as np
++import pandas as pd
++
++import acceptance_report as AR
++import schema
++import simulate_full as SF
++
++from sklearn.model_selection import RepeatedKFold
++
++
++def oof_band(cands, med, fs, mdl, repeats=10, band=0.40):
++    """Per-candidate fraction of out-of-fold predictions inside +-band."""
++    X = SF.matrix(cands, fs)
++    acc = np.zeros(len(X))
++    cnt = np.zeros(len(X))
++    rkf = RepeatedKFold(n_splits=5, n_repeats=repeats, random_state=0)
++    for tr, te in rkf.split(X):
++        m = AR.model(mdl).fit(X[tr], np.log(med[tr]))
++        r = np.abs(np.exp(m.predict(X[te])) - med[te]) / med[te]
++        acc[te] += (r <= band).astype(float)
++        cnt[te] += 1
++    return acc / cnt
++
++
++def mcnemar(a, b):
++    """Paired binary comparison. a, b are boolean arrays."""
++    b_only = int((b & ~a).sum())
++    a_only = int((a & ~b).sum())
++    n = b_only + a_only
++    if n == 0:
++        return dict(b_only=0, a_only=0, chi2=0.0, p=1.0)
++    chi2 = (abs(b_only - a_only) - 1) ** 2 / n
++    return dict(b_only=b_only, a_only=a_only, chi2=chi2,
++                p=erfc(sqrt(chi2 / 2)))
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument('--repeats', type=int, default=10)
++    ap.add_argument('--baseline', default='v2/huber')
++    ap.add_argument('--comparisons', type=int, default=15)
++    args = ap.parse_args()
++
++    schema.set_machine('neoverse_v2')
++    cands, S = SF.load()
++    med = np.median(S, axis=1)
++    print(f'{len(cands)} candidates, {args.repeats} x 5-fold out-of-fold\n')
++
++    frac = {}
++    for fs, mdl in (('v2', 'huber'), ('v2', 'gbm'), ('v3', 'huber'), ('v3', 'gbm')):
++        frac[f'{fs}/{mdl}'] = oof_band(cands, med, fs, mdl, repeats=args.repeats)
++
++    thr = 0.05 / args.comparisons
++    print(f'{"config":10s} {"band40":>8s}   paired against {args.baseline}')
++    print('-' * 62)
++    base = frac[args.baseline] >= 0.5
++    rows = []
++    for k, f in frac.items():
++        ind = f >= 0.5
++        line = f'{k:10s} {ind.mean()*100:7.2f}%'
++        if k != args.baseline:
++            r = mcnemar(base, ind)
++            sig = 'YES' if r['p'] < thr else 'no'
++            line += (f'   +{int(ind.sum()-base.sum()):3d} net  '
++                     f'b={r["b_only"]:3d} c={r["a_only"]:3d} '
++                     f'chi2={r["chi2"]:5.2f} p={r["p"]:.5f}  {sig}')
++            rows.append(dict(config=k, **r, sig=r['p'] < thr,
++                             net_candidates=int(ind.sum() - base.sum())))
++        print(line)
++
++    print(f'\nBonferroni threshold for {args.comparisons} comparisons: '
++          f'p < {thr:.5f}')
++    print('\nThe candidate is the independent unit, so no overlap correction is')
++    print('needed and there is no split count to choose. This is the test that')
++    print('should decide the comparison; the split-level one is underpowered.')
++    pd.DataFrame(rows).to_csv('results_candidate_test.csv', index=False)
++    print('\n[saved] results_candidate_test.csv')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/results_candidate_test.csv b/results_candidate_test.csv
+new file mode 100644
+index 0000000..6313e4a
+--- /dev/null
++++ b/results_candidate_test.csv
+@@ -0,0 +1,4 @@
++config,b_only,a_only,chi2,p,sig,net_candidates
++v2/gbm,22,5,9.481481481481481,0.002075562925742704,True,17
++v3/huber,9,5,0.6428571428571429,0.4226780741706354,False,4
++v3/gbm,22,2,15.041666666666666,0.00010516355403363118,True,20
+diff --git a/verify_claims.py b/verify_claims.py
+index 10efc7d..a669bff 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -701,34 +701,44 @@ def main():
+     claim('§13.20 p90 more stable than max',
+           float(_D['max'].std() / _D.p90.std() > 20), 1, 0)
+ 
+-    # ---- §13.22 pairing, and the significance that did not survive -----
++    # ---- §13.22/13.23 pairing, N-B, and the candidate-level test --------
+     import simulate_stable as SS
++    import exp_candidate_test as CT
++    # J fixed in advance at 30, as the review recommended. Never gate a claim on
++    # a statistic whose value depends on where sampling stopped.
++    J_FIXED = 30
+     _per = {}
+-    for _k in ('v2/huber', 'v2/gbm', 'v3/gbm'):
++    for _k in ('v2/huber', 'v3/gbm'):
+         _fs, _mdl = _k.split('/')
+-        _per[_k] = SS.cells(_cands, _S, _fs, _mdl, 20)
+-    _J = len(_per['v2/huber'])
+-    _nb_factor = float(np.sqrt(1 + (SS.HOLDOUT / (1 - SS.HOLDOUT)) * _J))
+-    claim('§13.22 N-B widening factor at 20 splits', _nb_factor, 3.1, 0.4)
+-
+-    _r = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'median')
+-    claim('§13.22 v3/gbm median gain', _r['diff'], -2.10, 0.8)
+-    claim('§13.22 median gain survives N-B', float(abs(_r['diff']) > _r['nb']), 1, 0)
+-
+-    # The band40 gain sits ON the significance boundary: its ratio to the N-B
+-    # interval falls with J (1.32 at J=10, 1.14 at 20, 1.09 at 30, 0.98 at 40).
+-    # So "significant" or not depends on the split count -- which is itself the
+-    # finding. Gate on marginality, not on one side of the line.
+-    _rb = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'band40')
+-    claim('§13.22 v3/gbm band40 gain', _rb['diff'], 2.3, 0.8)
+-    _ratio = abs(_rb['diff']) / _rb['nb']
+-    claim('§13.22 band40 gain is marginal (ratio near 1)',
+-          float(_ratio), 1.14, 0.35)
+-
+-    _se_mre = SS.nb_se((_per['v3/gbm']['mre_slow'] - _per['v2/huber']['mre_slow']).to_numpy(), _J)
+-    claim('§13.22 mre_slow N-B se is huge', float(_se_mre > 50), 1, 0)
+-    claim('§13.22 mre_slow needs >100 splits for 2pp',
+-          float((2.8 * _se_mre / 2.0) ** 2 > 100), 1, 0)
++        _per[_k] = SS.cells(_cands, _S, _fs, _mdl, J_FIXED)
++
++    _nb = float(np.sqrt(1 + (SS.HOLDOUT / (1 - SS.HOLDOUT)) * J_FIXED))
++    claim('§13.22 N-B widening factor at J=30', _nb, 3.7, 0.5)
++
++    # The redundancy term is constant; only 1/J shrinks. So the N-B variance is
++    # sigma^2 * (1/J + ratio) and the CI should fall toward a floor, not grow.
++    _ratio_term = SS.HOLDOUT / (1 - SS.HOLDOUT)
++    claim('§13.22 N-B redundancy term is constant',
++          float(_ratio_term), 0.4286, 0.02)
++
++    _rm = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'median')
++    claim('§13.22 v3/gbm median gain', _rm['diff'], -2.1, 0.9)
++    claim('§13.22 median gain survives N-B',
++          float(abs(_rm['diff']) > _rm['nb']), 1, 0)
++
++    # ---- candidate level: the unit of independence is the candidate ------
++    _med = np.median(_S, axis=1)
++    _fa = CT.oof_band(_cands, _med, 'v2', 'huber', repeats=5)
++    _fb = CT.oof_band(_cands, _med, 'v3', 'gbm', repeats=5)
++    _ia, _ib = _fa >= 0.5, _fb >= 0.5
++    _mc = CT.mcnemar(_ia, _ib)
++    claim('§13.23 candidate-level band40 gain pp',
++          float((_ib.mean() - _ia.mean()) * 100), 4.19, 1.5)
++    claim('§13.23 net candidates gained',
++          int(_ib.sum() - _ia.sum()), 20, 6)
++    claim('§13.23 McNemar survives Bonferroni 0.0033',
++          float(_mc['p'] < 0.05 / 15), 1, 0)
++    claim('§13.23 McNemar p is small', float(_mc['p']), 0.0001, 0.002)
+ 
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+-- 
+2.39.5
+

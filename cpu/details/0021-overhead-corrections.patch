@@ -1,0 +1,87 @@
+From 4f27c999cf6e2324880facc75551e8367d256445 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 12:10:55 +0000
+Subject: [PATCH] fix: two artefacts in the overhead analysis
+
+1. THE 94% CLAIM WAS AN ARTEFACT. Decomposing the fast-end residual by operator
+   gave 'op explains 94% of the variance', which would point at a broken
+   operator. It was ONE reduce candidate with residual -3.29 in a group of size
+   1. Excluding groups smaller than 3, the fast end is 45 conv candidates with
+   median residual -0.033 and sd 0.120 -- small bias, ordinary spread. No
+   operator is broken.
+
+2. THE ADJACENT-GAP RATIO DOES NOT SUPPORT A NOISE-FLOOR STORY. The ratio
+   (gap / residual sd) is 0.03 at the fast end and 0.11 mid -- below 1
+   everywhere -- yet rho across the pool is 0.98. Adjacent-pair resolution is
+   not what top-K selection needs; it needs the selection boundary to be sparse
+   enough that swaps are cheap, which is why regret is 2.4% despite dense gaps.
+
+WHAT IS MEASURED:
+  region              n   median adj gap   residual sd
+  fast (<20us)       52             0.013         0.459
+  mid (20-100us)     71             0.015         0.136
+  slow (>100us)      34             0.047         0.177
+Residual sd at the fast end is 3.4x the mid range -- a real difficulty gradient,
+consistent with the accuracy decomposition (GP 1.7x better at the fast end,
+19.6x at the slow end).
+
+WHAT IS NOT: 'overhead-dominated' remains an INFERENCE, not a measurement. The
+evidence is indirect -- flops_log correlates 0.64 across the pool and -0.07
+within the fastest 40, and py_calls_log is the only feature that behaves
+sensibly there. What is missing is any direct measure of overhead: dispatch
+path, call cost, timer resolution. Until those are in the feature vector the
+mechanism is the best available explanation, not a demonstrated one.
+
+- report 13.27 corrected.
+---
+ HANDOFF_REPORT.md | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index a7f9d94..4e081a3 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2209,6 +2209,40 @@ sensibly in that region (+0.246, the only positive). It is also the feature adde
+ in v3, which is why v3 was the single successful feature change: it was not more
+ physics, it was the one non-physics term.
+ 
++### Two corrections to the above
++
++**A variance decomposition that looked decisive was an artefact.** Decomposing
++the fast-end residual by operator gave "op explains 94% of the variance", which
++would have pointed at a specific broken operator. It was one `reduce` candidate
++with residual −3.29 in a group of size 1. Excluding groups smaller than 3, the
++fast end is 45 conv candidates with median residual −0.033 and sd 0.120 — small
++bias, ordinary spread. No operator is broken.
++
++**The residual is larger at the fast end, which is the measurable part.**
++
++| region | n | median adjacent log gap | residual sd |
++|---|---|---|---|
++| fast (<20 µs) | 52 | 0.013 | **0.459** |
++| mid (20–100 µs) | 71 | 0.015 | 0.136 |
++| slow (>100 µs) | 34 | 0.047 | 0.177 |
++
++Residual sd at the fast end is 3.4× the mid range. That is a real difficulty
++gradient and it is consistent with the accuracy decomposition above.
++
++An adjacent-gap ratio (gap ÷ residual sd) does **not** support the simpler story
++that ordering is at the noise floor: the ratio is 0.03 at the fast end and 0.11 in
++the mid range, i.e. below 1 everywhere, yet ρ across the whole pool is 0.98.
++Adjacent-pair resolution is not what top-K selection needs — it needs the
++selection boundary to be sparse enough that swaps are cheap, which is why regret
++is 2.4% despite dense gaps.
++
++**So "overhead-dominated" remains an inference, not a measurement.** The evidence
++for it is indirect: `flops_log` correlates 0.64 across the pool and −0.07 within
++the fastest 40, and `py_calls_log` is the only feature that behaves sensibly
++there. What is missing is any direct measure of overhead — dispatch path, call
++cost, timer resolution. Until those are in the feature vector, the mechanism is
++the best available explanation rather than a demonstrated one.
++
+ ### It is the representation, not the model
+ 
+ Ranking quality on the fast end (ρ within held-out candidates under 20 µs):
+-- 
+2.39.5
+

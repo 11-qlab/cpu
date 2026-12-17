@@ -1,0 +1,26 @@
+ export LD_LIBRARY_PATH="/root/projects/XNNPACK/build/local:/usr/lib/aarch64-linux-gnu:${LD_LIBRARY_PATH:-}"
+
+python - <<'PY'
+import ctypes
+lib = ctypes.CDLL("ckernels/libxnnpack_conv.so")
+print("XNNPACK shim loads successfully")
+print("Loaded:", lib)
+PY
+XNNPACK shim loads successfully
+Loaded: <CDLL 'ckernels/libxnnpack_conv.so', handle 28d88130 at 0x730a3e3a10>
+
+
+
+┌──(quantum)─(root㉿kali)-[~/projects/cpu/cpu]
+└─# ldd ckernels/libxnnpack_conv.so
+        linux-vdso.so.1 (0x000000793e8b7000)
+        libXNNPACK.so => /root/projects/XNNPACK/build/local/libXNNPACK.so (0x000000793e6a0000)
+        libpthreadpool.so.0 => /usr/lib/aarch64-linux-gnu/libpthreadpool.so.0 (0x000000793e660000)
+        libc.so.6 => /usr/lib/aarch64-linux-gnu/libc.so.6 (0x000000793e4a0000)
+        libm.so.6 => /usr/lib/aarch64-linux-gnu/libm.so.6 (0x000000793e3d0000)
+        libcpuinfo.so => /root/projects/XNNPACK/build/local/cpuinfo/libcpuinfo.so (0x000000793e3a0000)
+        libpthreadpool.so => /root/projects/XNNPACK/build/local/pthreadpool/libpthreadpool.so (0x000000793e360000)
+        libkleidiai.so => /root/projects/XNNPACK/build/local/kleidiai/libkleidiai.so (0x000000793e270000)
+        libgcc_s.so.1 => /usr/lib/aarch64-linux-gnu/libgcc_s.so.1 (0x000000793e230000)
+        libstdc++.so.6 => /usr/lib/aarch64-linux-gnu/libstdc++.so.6 (0x000000793df90000)
+        /lib/ld-linux-aarch64.so.1 (0x000000793e87a000)

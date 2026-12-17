@@ -1,0 +1,114 @@
+From 0af2f98be2445fa45953ab8ee052f15aeadc8d50 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 18:50:30 +0000
+Subject: [PATCH] fix: acceptance_report.model silently returned GBM for
+ unknown names
+
+The audit caught this: two claims about the Gaussian process failed with the SAME
+value as the GBM claims (66.514%), because
+
+  def model(name):
+      if name == 'huber': ...
+      return GradientBoostingRegressor(...)   # anything else -> GBM
+
+so AR.model('gp') silently produced a tree model. A claims run comparing 'gp'
+against 'gbm' scored them identically, and only surfaced because the GBM claim's
+tolerance happened to pass while the GP claim's failed.
+
+Fixed at both layers:
+  - acceptance_report.model now raises ValueError on an unknown name, with a
+    docstring recording the failure it caused
+  - the claims use model._make, the factory that supports all four models
+  - a regression test asserts AR.model('gp') and AR.model('typo') both raise
+
+With the fix the claims show the real difference:
+  GP  MRE_slow median  52.0  (was scoring 66.5 as a disguised GBM)
+  GBM MRE_slow median  66.5
+
+This is the second silent-fallthrough bug in the project, after op_type dropping
+every failure in the GPU data. Both were branch logic that produced a plausible
+answer instead of an error. This one was caught only because a claim asserted a
+specific number; as prose, 'both models are similar' would have been recorded.
+
+Suite 109 passed, pyflakes clean across all modules, verify_claims 163.
+---
+ acceptance_report.py            | 15 ++++++++++++---
+ tests/test_acceptance_report.py | 16 ++++++++++++++++
+ verify_claims.py                |  4 +++-
+ 3 files changed, 31 insertions(+), 4 deletions(-)
+
+diff --git a/acceptance_report.py b/acceptance_report.py
+index 005524f..a7ab6f9 100644
+--- a/acceptance_report.py
++++ b/acceptance_report.py
+@@ -38,11 +38,20 @@ BAR_REGRET = 10.0
+ 
+ 
+ def model(name):
++    """Model factory. Raises on an unknown name.
++
++    This used to return GBM for anything that was not 'huber', which meant a
++    typo or an unsupported name (notably 'gp') silently produced a tree model.
++    A claims run comparing 'gp' against 'gbm' scored them identically before
++    anyone noticed.
++    """
+     if name == 'huber':
+         return make_pipeline(StandardScaler(), HuberRegressor(max_iter=5000))
+-    return GradientBoostingRegressor(n_estimators=300, max_depth=3,
+-                                     learning_rate=0.05, subsample=0.9,
+-                                     random_state=0)
++    if name == 'gbm':
++        return GradientBoostingRegressor(n_estimators=300, max_depth=3,
++                                         learning_rate=0.05, subsample=0.9,
++                                         random_state=0)
++    raise ValueError(f'unknown model {name!r}; use model._make for the full set')
+ 
+ 
+ def wilson(k, n, z=1.96):
+diff --git a/tests/test_acceptance_report.py b/tests/test_acceptance_report.py
+index f6336ee..2e22b69 100644
+--- a/tests/test_acceptance_report.py
++++ b/tests/test_acceptance_report.py
+@@ -53,3 +53,19 @@ def test_diagnostic_names_the_small_groups(data):
+     _, diag = AR.evaluate(cands, S, 'v2', 'gbm', seeds=5)
+     worst_ops = set(diag.head(8).op)
+     assert 'reduce' in worst_ops or 'pool' in worst_ops
++
++
++def test_model_factory_rejects_unknown_names():
++    """A silent fallthrough once made a 'gp' comparison score as 'gbm'.
++
++    The claims run comparing the Gaussian process against GBM returned identical
++    MRE_slow for both, because this factory returned GBM for any name it did not
++    recognise. It raises now.
++    """
++    import pytest as _pytest
++    assert AR.model('huber') is not None
++    assert AR.model('gbm') is not None
++    with _pytest.raises(ValueError):
++        AR.model('gp')
++    with _pytest.raises(ValueError):
++        AR.model('typo')
+diff --git a/verify_claims.py b/verify_claims.py
+index ef9a9ac..9e5bee3 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -784,12 +784,14 @@ def main():
+           0.011, 0.10)
+ 
+     # ---- §13.30 the original bar, finally tested ----------------------
++    import model as _M
++
+     def _mre(model, seed):
+         _i = np.random.default_rng(seed).permutation(len(_cands))
+         _k = int(round(len(_cands) * 0.30))
+         _te, _tr = _i[:_k], _i[_k:]
+         _med = np.median(_S, axis=1)
+-        _mm = AR.model(model).fit(SF.matrix(_cands, 'v3')[_tr], np.log(_med[_tr]))
++        _mm = _M._make(model).fit(SF.matrix(_cands, 'v3')[_tr], np.log(_med[_tr]))
+         _p = np.exp(_mm.predict(SF.matrix(_cands, 'v3')[_te]))
+         _t = _med[_te]
+         _r = np.abs(_p - _t) / _t
+-- 
+2.39.5
+

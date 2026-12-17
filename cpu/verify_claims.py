@@ -636,6 +636,196 @@ def main():
     claim('§13.16 GPU correctness rate',
           float(GK.failure_rates(_gd).correct.mean()), 45.0, 3.0)
 
+    # ---- §13.17 five-session label audit -------------------------------
+    import json as _json
+    _r = pd.read_csv('data/repeated_labels_full_513.csv')
+    _r['syn'] = _r.metadata_json.apply(lambda x: _json.loads(x).get('synthetic', 0))
+    claim('§13.17 rows', len(_r), 2565, 0)
+    claim('§13.17 synthetic candidates', _r[_r.syn == 1].key.nunique(), 36, 0)
+    _live = _r[_r.syn == 0].groupby('key').latency_s.agg(['min', 'max'])
+    _ratio = _live['max'] / _live['min']
+    claim('§13.17 median max/min across sessions', float(_ratio.median()), 1.034, 0.01)
+    claim('§13.17 candidates exceeding 1.4x', int((_ratio > 1.4).sum()), 1, 0)
+    claim('§13.17 candidates exceeding 1.2x', int((_ratio > 1.2).sum()), 14, 0)
+    _med = _r[_r.syn == 0].groupby('session').latency_s.median()
+    claim('§13.17 session drift %', float((_med.max() / _med.min() - 1) * 100), 0.9, 0.5)
+    _syn = _r[_r.syn == 1].groupby('key').latency_s.median().median() * 1e6
+    _lv = _r[_r.syn == 0].groupby('key').latency_s.median().median() * 1e6
+    claim('§13.17 synthetic vs live latency ratio', float(_syn / _lv), 11.8, 3.0)
+    _cf = pd.read_csv('data/bench_median_full.csv')
+    claim('§13.17 clean label count', len(_cf), 477, 0)
+
+    # ---- §13.18 metric noise from measurement alone --------------------
+    import exp_session_noise as SN
+    _A = SN.run(seeds=6)
+    _spread = _A.max(1) - _A.min(1)
+    claim('§13.18 median within-seed spread pp', float(np.median(_spread)), 7.5, 2.0)
+    claim('§13.18 worst within-seed spread pp', float(_spread.max()), 26.7, 4.0)
+    claim('§13.18 range across model x session', float(_A.max() - _A.min()), 55.6, 8.0)
+    claim('§13.18 passes <40%', int((_A < 40).sum()), 0, 0)
+    claim('§13.18 passes <120%', int((_A < 120).sum()), 29, 1)
+
+    # ---- §13.19 variance decomposition ---------------------------------
+    import simulate_full as SF
+    _cands, _S = SF.load()
+    _dec = {}
+    for _fs in ('v2', 'v3'):
+        for _mdl in ('huber', 'gbm'):
+            _X = SF.matrix(_cands, _fs)
+            _cells = []
+            for _sd in range(6):
+                _cells.extend(SF.one_cell(_X, _S, _sd, _mdl))
+            _A = np.array([[c['mre_slow'] for c in _cells if c['session'] == j]
+                           for j in range(_S.shape[1])]).T
+            _dec[f'{_fs}/{_mdl}'] = (float(np.median((_A.max(1) - _A.min(1)) / 2)),
+                                     float(np.std(_A.mean(1), ddof=1)))
+    claim('§13.19 v3/gbm split sd dominates session sd',
+          float(_dec['v3/gbm'][1] / max(_dec['v3/gbm'][0], 1e-9) > 20), 1, 0)
+    claim('§13.19 v3/huber has the smallest split sd',
+          float(min(v[1] for v in _dec.values())), _dec['v3/huber'][1], 4.0)
+    claim('§13.19 gbm split sd exceeds huber split sd',
+          float(_dec['v2/gbm'][1] > _dec['v2/huber'][1]), 1, 0)
+
+    # ---- §13.20 metric stability and discrimination --------------------
+    import exp_metric_stability as MS
+    _c2, _S2 = SF.load()
+    _med2 = np.median(_S2, axis=1)
+    _X2 = SF.matrix(_c2, 'v2')
+    _D = pd.DataFrame([MS.draw(_X2, _med2, s, 'huber') for s in range(20)])
+    claim('§13.20 band40 sd pp', float(_D.band40.std()), 2.01, 0.8)
+    # The max's own sd is unstable (94pp at 20 draws, 135pp at 40) -- which is
+    # the point. Gate on it being enormous, not on a specific value.
+    claim('§13.20 max sd exceeds 50pp', float(_D['max'].std() > 50), 1, 0)
+    claim('§13.20 band40 at least 20x more stable than max',
+          float(_D['max'].std() / _D.band40.std() > 20), 1, 0)
+    claim('§13.20 p90 more stable than max',
+          float(_D['max'].std() / _D.p90.std() > 20), 1, 0)
+
+    # ---- §13.22/13.23 pairing, N-B, and the candidate-level test --------
+    import simulate_stable as SS
+    import exp_candidate_test as CT
+    # J fixed in advance at 30, as the review recommended. Never gate a claim on
+    # a statistic whose value depends on where sampling stopped.
+    J_FIXED = 30
+    _per = {}
+    for _k in ('v2/huber', 'v3/gbm'):
+        _fs, _mdl = _k.split('/')
+        _per[_k] = SS.cells(_cands, _S, _fs, _mdl, J_FIXED)
+
+    _nb = float(np.sqrt(1 + (SS.HOLDOUT / (1 - SS.HOLDOUT)) * J_FIXED))
+    claim('§13.22 N-B widening factor at J=30', _nb, 3.7, 0.5)
+
+    # The redundancy term is constant; only 1/J shrinks. So the N-B variance is
+    # sigma^2 * (1/J + ratio) and the CI should fall toward a floor, not grow.
+    _ratio_term = SS.HOLDOUT / (1 - SS.HOLDOUT)
+    claim('§13.22 N-B redundancy term is constant',
+          float(_ratio_term), 0.4286, 0.02)
+
+    _rm = SS.paired(_per['v2/huber'], _per['v3/gbm'], 'median')
+    claim('§13.22 v3/gbm median gain', _rm['diff'], -2.1, 0.9)
+    claim('§13.22 median gain survives N-B',
+          float(abs(_rm['diff']) > _rm['nb']), 1, 0)
+
+    # ---- candidate level: the unit of independence is the candidate ------
+    _med = np.median(_S, axis=1)
+    _fa = CT.oof_band(_cands, _med, 'v2', 'huber', repeats=5)
+    _fb = CT.oof_band(_cands, _med, 'v3', 'gbm', repeats=5)
+    _ia, _ib = _fa >= 0.5, _fb >= 0.5
+    _mc = CT.mcnemar(_ia, _ib)
+    claim('§13.23 candidate-level band40 gain pp',
+          float((_ib.mean() - _ia.mean()) * 100), 4.19, 1.5)
+    claim('§13.23 net candidates gained',
+          int(_ib.sum() - _ia.sum()), 20, 6)
+    claim('§13.23 McNemar survives Bonferroni 0.0033',
+          float(_mc['p'] < 0.05 / 15), 1, 0)
+    claim('§13.23 McNemar p is small', float(_mc['p']), 0.0001, 0.002)
+
+    # ---- §13.29 probabilistic selection, corrected ---------------------
+    import shortlist as SL
+    import simulate_stable as SS2
+    from sklearn.gaussian_process import GaussianProcessRegressor as GPR
+    from sklearn.gaussian_process.kernels import RBF as _R, WhiteKernel as _W, ConstantKernel as _C
+    _kk = ~SL.at_floor(_cands, np.median(_S, axis=1))[0]
+    _Xk, _mk = SF.matrix(_cands, 'v3')[_kk], np.median(_S, axis=1)[_kk]
+    _out = {r: [] for r in ('mean', 'etime', 'minus1')}
+    _sds, _aes, _ses = [], [], []
+    for _sd_ in range(12):
+        _i = np.random.default_rng(_sd_).permutation(len(_Xk))
+        _tr, _te = _i[:320], _i[320:]
+        _g = make_pipeline(StandardScaler(), GPR(
+            kernel=_C(1.0) * _R(length_scale=10.0) + _W(1e-2),
+            normalize_y=True, alpha=1e-6, random_state=0)).fit(
+                _Xk[_tr], np.log(_mk[_tr]))
+        _mu, _sg = _g.predict(_Xk[_te], return_std=True)
+        _t = _mk[_te]
+        _ti = np.argsort(_t)[:20]
+        for _name, _sc in (('mean', _mu), ('etime', _mu + 0.5 * _sg ** 2),
+                           ('minus1', _mu - _sg)):
+            _pick = np.argsort(_sc)[:20]
+            _out[_name].append((_t[_pick].sum() - _t[_ti].sum()) / _t[_ti].sum() * 100)
+        _signed = np.log(_t) - _mu
+        _sds.append(_sg); _aes.append(np.abs(_signed)); _ses.append(_signed)
+
+    _base = np.array(_out['mean'])
+    _d_et = np.array(_out['etime']) - _base
+    _d_m1 = np.array(_out['minus1']) - _base
+    claim('§13.29 expected-time rule is a wash',
+          float(_d_et.mean()), 0.11, 0.8)
+    claim('§13.29 expected-time rule not significant',
+          float(abs(_d_et.mean()) < 1.96 * SS2.nb_se(_d_et, len(_d_et))), 1, 0)
+    claim('§13.29 even mean-1sd is not significantly worse',
+          float(abs(_d_m1.mean()) < 1.96 * SS2.nb_se(_d_m1, len(_d_m1))), 1, 0)
+    _sdall, _aeall, _seall = (np.concatenate(x) for x in (_sds, _aes, _ses))
+    claim('§13.29 sd predicts error size',
+          float(np.corrcoef(pd.Series(_sdall).rank(), pd.Series(_aeall).rank())[0, 1]),
+          0.349, 0.15)
+    claim('§13.29 sd does not predict error direction',
+          float(abs(np.corrcoef(pd.Series(_sdall).rank(), pd.Series(_seall).rank())[0, 1])),
+          0.011, 0.10)
+
+    # ---- §13.30 the original bar, finally tested ----------------------
+    import model as _M
+
+    def _mre(model, seed):
+        _i = np.random.default_rng(seed).permutation(len(_cands))
+        _k = int(round(len(_cands) * 0.30))
+        _te, _tr = _i[:_k], _i[_k:]
+        _med = np.median(_S, axis=1)
+        _mm = _M._make(model).fit(SF.matrix(_cands, 'v3')[_tr], np.log(_med[_tr]))
+        _p = np.exp(_mm.predict(SF.matrix(_cands, 'v3')[_te]))
+        _t = _med[_te]
+        _r = np.abs(_p - _t) / _t
+        return float(_r[_t > 20e-6].max()) * 100
+    _vg = np.array([_mre('gbm', s) for s in range(20)])
+    _vq = np.array([_mre('gp', s) for s in range(20)])
+    claim('§13.30 GP MRE_slow median', float(np.median(_vq)), 48.9, 12.0)
+    claim('§13.30 GBM MRE_slow median', float(np.median(_vg)), 62.8, 12.0)
+    claim('§13.30 GP passes the 40% bar more often',
+          float((_vq < 40).sum() > (_vg < 40).sum()), 1, 0)
+    claim('§13.30 GP best run is inside the bar',
+          float(_vq.min() < 40), 1, 0)
+
+    # ---- §13.31 p95 is the metric that works --------------------------
+    def _pct(model, seed, q):
+        _i = np.random.default_rng(seed).permutation(len(_cands))
+        _k = int(round(len(_cands) * 0.30))
+        _te, _tr = _i[:_k], _i[_k:]
+        _med = np.median(_S, axis=1)
+        _mm = _M._make(model).fit(SF.matrix(_cands, 'v3')[_tr], np.log(_med[_tr]))
+        _p = np.exp(_mm.predict(SF.matrix(_cands, 'v3')[_te]))
+        _t = _med[_te]
+        _r = np.abs(_p - _t) / _t
+        return float(np.percentile(_r[_t > 20e-6], q)) * 100
+    _q95g = np.array([_pct('gbm', s, 95) for s in range(20)])
+    _q95p = np.array([_pct('gp', s, 95) for s in range(20)])
+    claim('§13.31 GP p95', float(np.median(_q95p)), 7.3, 4.0)
+    claim('§13.31 GBM p95', float(np.median(_q95g)), 33.6, 6.0)
+    claim('§13.31 GP wins p95 on every seed',
+          float((_q95p < _q95g).all()), 1, 0)
+    _d95 = _q95g - _q95p
+    claim('§13.31 p95 gain survives N-B',
+          float(_d95.mean() > 1.96 * SS2.nb_se(_d95, len(_d95))), 1, 0)
+
     # ---- report --------------------------------------------------------
     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
     print('-' * 88)

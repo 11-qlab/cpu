@@ -1,0 +1,3 @@
+bar,threshold,n_above,n_slow,fraction_above
+target,0.4,9,106,0.08490566037735849
+fallback,1.2,0,106,0.0

@@ -232,6 +232,41 @@ def measure(fn):
 if __name__ == '__main__':
     state, why = available()
     print(f'perf_event_open: {state.upper()} -- {why}')
+    if state == 'opens_but_zero':
+        # Run the workload anyway: the all-zero hardware readings ARE the
+        # evidence. Software counters (task-clock, page-faults) always move,
+        # so the verdict must be judged on the hardware counters only.
+        g = CounterGroup()
+        import time
+        g.reset(); g.enable()
+        t0 = time.perf_counter()
+        s = sum(i * i for i in range(2_000_000))
+        dt = time.perf_counter() - t0
+        g.disable()
+        c = g.read(); g.close()
+        hw = {k: v for k, v in c.items() if k in HW}
+        sw = {k: v for k, v in c.items() if k not in HW}
+        print(f'workload {dt*1e3:.1f} ms -- counters after a real workload:')
+        for k, v in c.items():
+            print(f'  {k:18s} {v:>15,d}')
+        if sw:
+            print(f'  (software counters moved: {sorted(sw)} -- expected, and')
+            print('   irrelevant: they say nothing about the PMU)')
+        if hw and not any(hw.values()):
+            print(f'  hardware counters {sorted(hw)} all read zero across')
+            print(f'  {dt*1e3:.0f} ms of work')
+            print('  -> the events were accepted but never counted. That is')
+            print('     PMU passthrough missing at the hypervisor, not an OS')
+            print('     permission problem; no kernel setting can fix it.')
+            print('  -> Path B labels cannot be collected on this machine.')
+        elif not hw:
+            print('  no hardware counters were opened at all -- the group')
+            print('  degraded to software counters, so this run says nothing')
+            print('  about the PMU. Re-run on the target machine.')
+        else:
+            print(f'  hardware counters DID increment: '
+                  f'{[k for k, v in hw.items() if v]}')
+            print('  -> the preflight disagrees with itself; report this.')
     if state in ('full', 'software_only'):
         g = CounterGroup()
         print('counters opened:', list(g.fds))

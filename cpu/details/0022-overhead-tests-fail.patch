@@ -1,0 +1,112 @@
+From 0262ec66c98fe622204c12526d21e60621c19357 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 12:18:21 +0000
+Subject: [PATCH] fix: the overhead hypothesis fails its operational tests
+
+Tested the two transforms that a fixed per-call cost would predict, 12 splits,
+same model, same features:
+
+  target                       median   band40   rho fastest-40
+  log(latency) [current]        8.27%   95.86%            0.906
+  log(latency / py_calls)       8.42%   95.86%            0.913
+  log(latency - group floor)   13.03%   92.04%            0.854
+
+Per-call normalisation is a wash (0.913 vs 0.906 is inside the noise). Explicit
+fixed-cost subtraction -- estimating a per-(op,variant) floor from the training
+fold and predicting the remainder -- is clearly WORSE on all three measures.
+
+So the honest position is weaker than 13.27 previously claimed:
+  MEASURED     fast-end residual sd is 3.4x the mid range (0.459 vs 0.136)
+               the features explain the pool (flops rho 0.64) and not the fast
+               end (rho -0.07)
+               training only on fast candidates does not help
+  NOT ESTABLISHED   WHY. 'Overhead-dominated' was an inference from the
+               flops_log correlation collapsing and py_calls_log being the only
+               sensible feature there. Both operationalisations failed.
+
+The difficulty is real and reproducible; its cause is unidentified. Recording
+that is more useful than a plausible story the tests do not support.
+
+- report 13.27 and NEGATIVE_RESULTS.md 8b corrected.
+---
+ HANDOFF_REPORT.md   | 33 +++++++++++++++++++++++++++------
+ NEGATIVE_RESULTS.md | 19 ++++++++++++++++---
+ 2 files changed, 43 insertions(+), 9 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 4e081a3..c4d2696 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2236,12 +2236,33 @@ Adjacent-pair resolution is not what top-K selection needs — it needs the
+ selection boundary to be sparse enough that swaps are cheap, which is why regret
+ is 2.4% despite dense gaps.
+ 
+-**So "overhead-dominated" remains an inference, not a measurement.** The evidence
+-for it is indirect: `flops_log` correlates 0.64 across the pool and −0.07 within
+-the fastest 40, and `py_calls_log` is the only feature that behaves sensibly
+-there. What is missing is any direct measure of overhead — dispatch path, call
+-cost, timer resolution. Until those are in the feature vector, the mechanism is
+-the best available explanation rather than a demonstrated one.
++**And the overhead hypothesis failed its first operational tests.**
++
++If the fast end were dominated by a fixed per-call cost, two transforms should
++help. Both were tried, 12 splits, same model:
++
++| target | median | band40 | ρ on fastest 40 |
++|---|---|---|---|
++| `log(latency)` — current | **8.27%** | **95.86%** | 0.906 |
++| `log(latency / py_calls)` | 8.42% | 95.86% | 0.913 |
++| `log(latency − group floor)` | 13.03% | 92.04% | **0.854** |
++
++Per-call normalisation changes nothing (0.913 against 0.906 is inside the noise).
++Explicit fixed-cost subtraction — estimating a per-`(op, variant)` floor from the
++training fold and predicting the remainder — makes things clearly **worse** on all
++three measures.
++
++So the honest position is weaker than the previous section suggests:
++
++- **Measured:** residual sd at the fast end is 3.4× the mid range; the features
++  that explain the pool explain nothing there; training only on fast candidates
++  does not help.
++- **Not established:** *why*. "Overhead-dominated" was an inference from the
++  `flops_log` correlation collapsing and `py_calls_log` being the only sensible
++  feature. The two ways of operationalising it both failed.
++
++The difficulty is real and reproducible. Its cause is unidentified. Recording that
++is more useful than a plausible story that the tests do not support.
+ 
+ ### It is the representation, not the model
+ 
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+index 5828f51..70f5ea3 100644
+--- a/NEGATIVE_RESULTS.md
++++ b/NEGATIVE_RESULTS.md
+@@ -196,9 +196,22 @@ a problem whose decision region is dominated by overhead.** That is why v3 —
+ which added `py_calls_log`, an overhead term — was the only feature change that
+ worked.
+ 
+-The falsifiable next step: add overhead features (dispatch path, argument
+-marshalling, per-variant fixed cost, timer resolution) and check whether ρ on the
+-fastest 40 rises above its current ~0.90 without moving ρ on the full pool.
++**The falsifiable test was run, and it failed.** Two operationalisations of the
++overhead idea, 12 splits, same model:
++
++| target | median | band40 | ρ on fastest 40 |
++|---|---|---|---|
++| `log(latency)` — current | **8.27%** | **95.86%** | 0.906 |
++| `log(latency / py_calls)` | 8.42% | 95.86% | 0.913 |
++| `log(latency − group floor)` | 13.03% | 92.04% | **0.854** |
++
++Per-call normalisation is a wash; explicit fixed-cost subtraction is clearly
++worse. So the overhead explanation is **not supported** by the two tests it
++predicts, and the fast-end difficulty remains unexplained rather than explained.
++
++What still stands is the measurement, not the mechanism: residual sd at the fast
++end is 3.4× the mid range (0.459 against 0.136), the features are uninformative
++there, and training only on fast candidates does not help. The cause is open.
+ 
+ ## 9. What this leaves
+ 
+-- 
+2.39.5
+
