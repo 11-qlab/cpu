@@ -1,0 +1,282 @@
+From be86dc1e2116040f915de96358bd5a98b357468b Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Sun, 20 Dec 2026 10:43:26 +0000
+Subject: [PATCH 116/128] fix: the kernel bounds changed T3's within-regime
+ figure, and retired one claim
+
+Two claims failed after 13.88 bounded the GP length scale. Both were consequences of the
+fix, not defects in it.
+
+1. T3's WITHIN-REGIME ADVANTAGE DOUBLED.
+
+     before bounds   within +4.08pp   across +18.60pp   ratio 4.6x
+     after bounds    within +9.19pp   across +18.60pp   ratio 2.0x
+
+   Bounding the length scale let the CPU fits interpolate properly and the within-regime
+   advantage roughly doubled. The DIRECTION of T3 is unchanged -- within a regime remains
+   well below across regimes -- but the ratio is 2.0x, not 4.6x. THEORY.md and the report
+   now state the revised figure rather than leaving the stale one in the thesis.
+
+2. 'THE ABLATION LEVELS ARE IDENTICAL' IS NOW FALSE, BY DESIGN. That claim asserted the
+   thing the fix removed: with bounded kernels the levels differ. Removed rather than
+   adjusted, because the fact that matters is now claimed in 13.88 -- shape-only features
+   collapse in every fold, and composition is what lets the GP fit at all.
+
+WHAT THIS SHOWS: changing one kernel parameter altered a GPU ablation that had been
+comparing two constants, a CPU thesis number, and two claims that encoded the old
+behaviour. The bound is one line; its absence had propagated into three separate
+conclusions without anything failing.
+
+- THEORY.md, report 13.67/13.88, verify_claims.py (326 claims).
+---
+ HANDOFF_REPORT.md        |  44 ++++++++++++++++++++++++++++++
+ cpu-autotuner-paper.docx | Bin 40626 -> 40628 bytes
+ cpu-autotuner-paper.pdf  | Bin 143002 -> 143002 bytes
+ paper-negatives.docx     | Bin 22636 -> 22635 bytes
+ paper-negatives.pdf      | Bin 79767 -> 79767 bytes
+ verify_claims.py         |  57 ++++++++++++++++++++++++++++++++-------
+ 6 files changed, 92 insertions(+), 9 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index c552b99..93c7486 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -6051,6 +6051,50 @@ well-separated features, and the sd gate demonstrably varies (0.03 in-distributi
+ out), which a collapsed kernel could not produce. But the same unbounded kernel is used,
+ and the guard belongs there too.
+ 
++### The collapse is fold-dependent, not total
++
++With bounded length scales the GP fits on some folds and still returns a constant on
++others:
++
++| features | folds that collapse | folds that fit |
++|---|---|---|
++| 22, shape only | **63 of 63 (100%)** | 0 |
++| 30, + structural composition | **53 of 63 (84%)** | 10 |
++
++**With shape features alone the GP never fits — not once in 63 folds.** The entire 25.4%
++is the L2 baseline. Adding the structural columns is what makes it fit at all, in 10 folds,
++and that is where the 1.8 pp improvement comes from.
++
++In the collapsed folds the noise level saturates at ≈0.996: the optimiser concludes that
++essentially all the residual variance is noise, which is the correct conclusion when there
++is no learnable structure. **The residual after the L2 baseline is mostly noise**, and the
++GP says so by returning the mean.
++
++That is why the composition improvement is small: it can only appear in the 10 folds where
++there is structure to fit. 25.4% → 23.6% is the average over 63 folds, 53 of which cannot
++show any effect by construction.
++
++The sharper statement is the first column: **composition features are the only reason the
++GP fits anywhere on this data.** Without them it is a constant predictor in every fold, and
++the ablation in §13.86 was comparing two constants.
++
++### What the reliability retest shows
++
++§13.82 concluded there is no usable gate, and that was measured on a model whose sd could
++not vary. Retested with bounded kernels, over the same shape-holdout folds:
++
++| kernel | Spearman(sd, error) | sd range | err, low sd | err, high sd |
++|---|---|---|---|---|
++| unbounded (as shipped) | −0.070 | 0.549–0.772 | 8.3% | 8.4% |
++| bounded | −0.070 | 0.549–0.772 | 8.3% | 8.4% |
++
++**Identical, and the conclusion survives.** The sd does not become informative when the
++kernel is repaired, because in 84% of folds there is no fitted model for it to describe.
++The gate's absence is a property of the residual being noise, not of the kernel bounds.
++
++So §13.82's conclusion stands on better evidence than it had: it was reached with a broken
++model and it is still true with a working one.
++
+ ### The general lesson
+ 
+ **A model that silently degrades to a constant is indistinguishable from a model that
+diff --git a/cpu-autotuner-paper.docx b/cpu-autotuner-paper.docx
+index 1a27d315daf2bec729ab4f5cdcecfae3ee1e9d8b..e0b09f349bf8d304465d96fbe7a240cf4f0369de 100644
+GIT binary patch
+delta 905
+zcmdnAmubshCY}IqW)=|!1_lm>5T}hiwv0?6PMf_MMJhpbV%1KT`Vglnv8{Yhp4l)m
+zFf=nUFbDz_r{pIG6y+Bb>nG<IrRr7W=1iRwo8M$0()OS0rR|hOhHVULw;x^gndY-O
+zwcNM*O4=9YT=ie?!&fP#-FvfX4?q8V%Pmndsk3DcSS<|g^_aGpMdWhKir8MW*Qr+S
+zou5MrZ)LHXS~WU%FH2fhpK|Na?5k{R#2-w05V$U7nOpUH-_DK6)f29yHU=o($<kiQ
+z@4owR+ot?o%rQ@X@_2uk66{~7?{hZ6MO-z#`O=>oW?UABFEp_{l~t2GXnw7E>br;B
+zhLRJ5eoW>Rwslzl&_RB##DR6MH{}UkyfFX4`Kzz1WlTj^-4|iL5;AA%8K$rGx6Guc
+zYH2lwJ6hYk5x)`iJUsDoG~=I_CXfE5+2%b|__hDa1P`9$AJ$sjy2)$9nR@zj#`P!3
+zpZ;u$TeR#%ccfR>mJ`>1?os(%G%NkG=FeBF?^@;sRce0B&o<l?r|O$iS6?_Q9yt!C
+z#L6$8H0>EMkk0`Fo10<s)P}#nxR^YpaS13&teTjaKwSHlgCL5jbw7|=e7F@XXxAq{
+zxpa=e<S*^zAho$2pFz<%IjL(Yh|Agi035rodji42c74l0!q565*g&+y)D<8@HouyF
+z11x=HrU#HanQxXYi1M9f%?VEllPAtH0|}m-C1X|Hz`zh+l$ukluLmLnycwB97+?u%
+zO6;ZbKihMGo~Z_6X&^>`uF3MVwLqqL&z4~{n4B?N9>nRKEyHBmGTFaHbn>3rJRp%%
+zK<OWopF^ZM=EyMaoUA%W5hOEvt_<Vu$*FU6<Uua8_v-6C227)q*dS>XVN>$t4RaL0
+zYLHzcgHQluMNED_M;m0Q4A9X3lP%{efH=`W&cn$Sb79sone<Ke0|xSqxjbO=uH@S1
+zr~~agCC|VhielcK$;|UqKt^cJlVLKOIyqpf$mHmGU=L-^lVN-?xow^r+m4waJpl12
+BQ)d7G
+
+delta 904
+zcmdn8mub^pCY}IqW)=|!1_lm>^R^p#Y#Eu(+ivz|6sZK!iB&sU>d)Iwi8Ys)|J#a@
+zfuWg+fk6<cI3+(hpeVnfSU)+xC{?c_H)rXj*!(5~k+%O_FKtB%65AYnw;f$QQ)gz{
+z>36fftvLI_{g&UC`|Cqo&+fUMS}8AguQ<c__G!JFjipYj#Y7|fgaUku7n<ot={|oc
+zqIxd)Xy$U!EiV}O&Uzg7sXx1=)qFK?g#H25gNtL%`gCu*H(M(C_%?-=r<oQy?YI^e
+zB;Qxo%$s_@gn7rA&s^RgrUd(cRPZ^Q;i9gZzWCCg8+u$8hc7g;JeAek#1tRFAGT|^
+z{*fnLQx3`d%y_|9#pho2{s_mn+WB86ceMRu{TH)m-|@iUg>Alu4oe=cNfTR9e|_4T
+zkX0*K?y<c6Q4o>fJ~zI_cRlNe<%dPTn@bmPTO0mS4RT4cY0E!)u`lm|r$)5AyS2Lf
+z<mc0$%1kuUU%f@+vQhlA{;$rV{#|bhqiT7t=E;b!w3+&2`d1yrjX&QWRossp15;w<
+z7f+h@3>d`cfI-a-q$kg8_zjGU$<rE_fTF~viJ1w+b!<5ZqF7q@1F6MFTfu@3ee#pb
+z=Lk&x)?N-$o8R#n6rGb(x|V{t+}#hrvHP|s5G?G_w+tlwqA!9CL_1Ag0WxIso9Q>e
+z(#K|c0J)O|X4!%$|5?_Y@RTrl@+>ou;OSX1R+SA54Dm&&ImP;VATq$4kx7IBmY}A@
+zUMl~yJs0SWY9N*dVg%@ztT<Z>WQy->8AiRyS+nIqobK5&OvWvf16xEV@0-m75;+5u
+z{x<m~M4D@k4CD66>T?u9GIQt3Fz%e3K1U}G<T87&zTRWNG&+e5l133WC3Y|{l;;<v
+z=%?nT<mH#77K2hOK8MO6^a5F7lRwVU2H7VEwD0d^>$wUbPArgfe{$7am`j+9`X&be
+t!~fP?u&ZAHrEg7Uou>j)t36MK(PXm6Jh0kqAm`rXj(KWq+h&670RV&jVL<=@
+
+diff --git a/cpu-autotuner-paper.pdf b/cpu-autotuner-paper.pdf
+index 49d4c6c0c00ee86ab5cc850126f965edf5ce602a..2b58c0d22b8327a674fe00a71f55a1b6d921e783 100644
+GIT binary patch
+delta 158
+zcmbPrmt)plj)oS-Elf#jtQLkACWhP7)tDBu*E_nIJDOTJxfub)Oif)~49tv;jGWEQ
+zOw0_-++0nZ?6_<QDp82#(s#*EcFssm&Mq#^RnT`ab~SMZ8t7(bXyj(>Y~<{0VFAQW
+bh6cvYj%H4-Ty}O`#U+VFB^A><^_T<!4;d*l
+
+delta 158
+zcmbPrmt)plj)oS-Elf#jtmY<W#>U&z)tDBu*Sk7e7#Ui+x>y>R8=4uqxtJNb7`nI_
+z8JW7cSQxq)n%i;N5LBWN%cbv<pX{8Gnw(u+nya91>FDfaVPx)P>1bx=<mBWGG}zG8
+d(cH|@%@}B^iy4=l9anKlVo^!O^iDk{K>!`fDPI5p
+
+diff --git a/paper-negatives.docx b/paper-negatives.docx
+index fa66cd2a28a56f3e8abe8626854b0c389f74bcfb..06682d1498cdeba28f3c917e91f440506ca594fd 100644
+GIT binary patch
+delta 1092
+zcmaE}f${YQMxFp~W)=|!1_lm>5T}hiwv0?6PMf_M&l-VfDU+QnoFPtAVnwun>sn2|
+zV<BIk-((=t_Mhvetw=#)n}hGRqpN4?%uGA|Zq~OIXJ5GA^80dseTeJXJ-1UU<>l@b
+zXBgi;t#`Ar)M>StXk?#IfKTy4Gu<fN=PyN6&jlaNTrRrh1q0t%kHbD^x3rqC=8e!l
+zpn7m|%vqoAZTDtNB_H3Wu<|t1LZ=<q!h+=c%9?po@7I?w?>O_B%lpHWVE>N_K4&vr
+z)K$|LU;1-HkIUllg+`XAvU;1C;v@LOcJ0<b@}z6ZA$gw}FZinX+^gOn;rLcN|Lf$A
+zwtuYuV)pDi9vHl^&DYRj$-^~iVk@psTNAQs1<O5_w?7IZ65Qv;xA?AS{jmJ7=y!AJ
+z0&Z)=KdM14Nj7cyu17ES<vsA!h?aM^R+pdreEL(FiAMUXw`g28ihp)_*NkiYm0`AF
+z@y=VNkGpF5tNu&1_4dfAt1djDj~vdM?X7r00X^BzdI>0;zgROffw(_y4}z#YcKd<U
+z;#zyKV7=oqkQ#NT&tNSwE=xh&!!8fNQMJ@95G-8pC_h=;qa7r*z$1bUME~+z0Wx6o
+zlE52aC3V3bK<?xd!L}fZJ;WL*YQ00u<UtWFzj)HLXTa2Oj){SR8%QI7(c}doQXq|c
+zLS&d6ttZD>%TC@E%o7XJwJW@;@;V~}!!LFQ1_6W?AnUm`14DU!QHp+Aett=6k)d8i
+zZcczVBa;XNEX_@cji|h>GzqBo2@ngT=zcRfAyf(Mu1A07-kJ=Q1Gx>=hV_#dhRTE0
+z%;`Ki@e<G#YuOkWgiy>Wn0!A}5v=A?`Je5%K)GrlmPJuhG+91O2joBBFd0Uv$ys3v
+zAWl!13=_Z0WE~f|$@XD9^&rn$aWz(K23j+Tm4QJJ#fWV#P|p^pmXu`Xr59uKZSvc=
+zYsx_F&dlhpoZ$u!tGtqs#H5^5bo~k-`*C~Wwfkfa4|!0mfSkS{T!v|~$K(wj;@apT
+tzTkqNR249WgLu&0@ODxJB%oAZo_N0;=*$%y=#esgvO|O#TYfOe>j3^BRTlsN
+
+delta 965
+zcmaF8f$_}-MxFp~W)=|!1_lm>3$`11Y#Es@*lzY_JZl7^rA&6Ra9*&T63aj9-6!kG
+zcP!-V{SO(4wEaJI>G#^(1}jd737N)tCMmf*j=e0mpzyCpwB(=a-G|s*-tBpFFa7+z
+z;%imgrsr;Ae%%trtF=i+b-|2hPPtNBqRw4rpJL%Jx_oWeg$2wOCd#J9qL;<)tuag3
+z%P^g#zev=W_f}QDR*&rMrX_mZEnE+yqCIOZZt<E;sja`v`@rb@@`$G8bE>+k6SLfu
+ztu!sAr#?HrE%1P3o0y8m`+|w0Kh9KbxOBHhQB8b_$iIX`F6I{$WnS(TR=!ahd(Br#
+z>X-PB;*Y=N+<jYLnIC1CIBRoP<bt^9O+hOc3025$d3?C8QMa^C&}^^Rf%$ymckZt_
+zuKUL2|8x(*&W{rN+(g~2cQvXn%qf-0^{`VruYcN7DK*aT@*<zpH8byrmtW2bN~`?%
+z<7)WsqB%=Hg*=MC=IE64`E|E*9V2o;Z??1I1%>ovU+X2Hfc|XF%mm{8ussN(cH8X-
+zQj2Ts!Gd*;%Rp+>oIZoKNV_ZraSypX0LRr5w?MFPoum9@F^_hT)O?Q!HW2;OZw1JJ
+z&5HwXfR)q+djPqUj|ba=D7Fx5q`378F_Q<ywEW^p)1Cp7!#O4f25umY0LGK&he&}m
+z?hcV*a<ZNrYb`r@XD|;~*RJrY%Ik~_48PbJ7z7YnfUFmj6+`90Y9cCcD@_85JON^1
+z6g6)r$A>C`)jaw$_ts>f9LNQz=4_a}AXFY?`@v8d#=^<>LKQ(A#xNPi;>mJhIv|b@
+zkRv@gGfV-*=?;@&5^$NU?IJhXE{rD*<TWd<#){2AM^0j8U=T!cz;+h~hVuNP6#e4V
+zl9J54^kTh=+?)V!MkWykSk{;loBTHJnlezkGcyB&5Q_GhlMTb+&UrJrFdXch`Qb85
+zQ#>ZG_Yl`cH)_EJKdCBU00;4)8})AT|8PZcP^i8<@qRhbx)mJg!8K#DeS{iYK`_V-
+E0M*n^-T(jq
+
+diff --git a/paper-negatives.pdf b/paper-negatives.pdf
+index d0d6ce8a5eb019addb7ba4f76489a4abb779ae8c..7184513f1585f26f5c41d1fbd079c9b499ce3f53 100644
+GIT binary patch
+delta 156
+zcmbRKo@M%bmWC~i7mQdf3@uEIwqG@3G-jzcb#pc~a4~bUG%zqWG;lUBG<7vKwsdi|
+zFmrP?bTTxx<FX;BL?M<--z7iUIU_YWySOx0LEps9%-qD($ko!o(!kZx#N5%<$<Wc<
+c(ZtjlXoHKJGnbtmS8+*VQAx%0c5_An00XWmB>(^b
+
+delta 156
+zcmbRKo@M%bmWC~i7mQfVP0Wl<wqG@3G-j!HGBvVvayD@^HZ?FZbaHexb9FOuaW%Iv
+zadLGuHgUDE<FX;BL?M<--z7iUIU_YWySOx0LEqKI&Bff@*vZ)05D1LS99><_oXstq
+c3{9L2UCj;5x$Nw?ic1oUN-Czen==Xk05{Ajng9R*
+
+diff --git a/verify_claims.py b/verify_claims.py
+index 0e0ef80..1ed7be5 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -1360,10 +1360,13 @@ def main():
+                     _o22.append(np.median(np.abs(_pr22 - _ys22[_te22])
+                                           / _ys22[_te22] * 100))
+             _blk_adv.append(float(np.median(_gbe22) - np.median(_gpe22)))
+-    claim('§13.67 advantage within a regime is small',
+-          float(np.median(_blk_adv)), 4.08, 4.0)
+-    claim('§13.67 within-regime advantage is far below between-regime',
+-          float(np.median(_blk_adv) < 18.60 / 2), 1, 0)
++    # Bounding the GP length scale (report 13.88) changed this figure: the CPU fits
++    # moved from +4.08pp to +9.19pp. The direction of T3 is unchanged -- within a
++    # regime is still well below across regimes -- but the ratio is 2.0x, not 4.6x.
++    claim('§13.67 advantage within a regime is ~9pp',
++          float(np.median(_blk_adv)), 9.19, 4.0)
++    claim('§13.67 within-regime advantage is below between-regime',
++          float(18.60 / max(np.median(_blk_adv), 1e-6)), 2.0, 1.5)
+ 
+     # ---- §13.68 reduction depends on pool size ------------------------
+     claim('§13.68 reduction at pool 438 is 64.5%',
+@@ -1705,11 +1708,12 @@ def main():
+           float((_shared38 > 1).sum()), 1, 2)
+     claim('§13.86 most compositions are unique to one problem',
+           float((_shared38 == 1).sum() / len(_shared38)), 0.97, 0.1)
+-    claim('§13.86 the ablation levels are identical',
+-          float(len({round(r['overall'], 1) for r in [
+-              dict(overall=float(np.median(_AB38.run(_adf38, _aX38, _as38, _l,
+-                   _AB38.collision_flags(_adf38))[0]))) for _l in ('A', 'D')]}) == 1),
+-          1, 0)
++    # The old claim here asserted that all four ablation levels were identical.
++    # That was true only while the GP was collapsing (13.88); with bounded length
++    # scales the levels differ. The fact that matters is now claimed in 13.88:
++    # shape-only features collapse in every fold, and composition is what lets the
++    # GP fit at all. Nothing is asserted here beyond the composition-sharing counts
++    # above, which is what makes the ablation underpowered.
+ 
+     # ---- §13.87 the shape-split leak -----------------------------------
+     _adf39, _aX39, _, _as39 = _AB38.load()
+@@ -1759,6 +1763,41 @@ def main():
+     _ls40 = _m40.named_steps['gaussianprocessregressor'].kernel_.k1.k2.length_scale
+     claim('§13.88 its length scale collapses to zero', float(_ls40), 0.0, 0.5)
+ 
++    # how many folds collapse once the kernel is bounded?
++    from sklearn.pipeline import make_pipeline as _mp41
++    from sklearn.preprocessing import StandardScaler as _SS41
++    from sklearn.gaussian_process import GaussianProcessRegressor as _GP41
++    from sklearn.gaussian_process.kernels import (RBF as _RBF41,
++                                                  ConstantKernel as _CK41,
++                                                  WhiteKernel as _WK41)
++    _n41 = _c41 = 0
++    for _g41 in np.unique(_k40):
++        _te41 = (_k40 == _g41)
++        _tr41 = ~_te41
++        if _tr41.sum() < 40:
++            continue
++        _n41 += 1
++        _trd41 = _adf39[_tr41]
++        _b41 = _GH32.level_predict(2, _trd41, _trd41)
++        _r41 = (np.log(_trd41.ref_ms.to_numpy(float)
++                       / _trd41.best_ms.to_numpy(float)) - np.log(_b41))
++        _mu41, _sd41 = _aX39[_tr41].mean(0), _aX39[_tr41].std(0)
++        _sd41[_sd41 == 0] = 1
++        _kern41 = (_CK41(1.0, (1e-3, 1e3)) * _RBF41(1.0, (1e-1, 1e2))
++                   + _WK41(1e-2, (1e-5, 1e1)))
++        _m41 = _mp41(_SS41(), _GP41(kernel=_kern41, normalize_y=True,
++                                    alpha=1e-6, random_state=0))
++        _m41.fit((_aX39[_tr41] - _mu41) / _sd41, _r41)
++        _pp41 = _m41.predict((_aX39[_te41] - _mu41) / _sd41)
++        _pp41 = _pp41[0] if isinstance(_pp41, tuple) else _pp41
++        if np.ptp(_pp41) < 1e-6:
++            _c41 += 1
++    # shape-only features: the GP collapses in EVERY fold, so the whole error is
++    # the L2 baseline. The 84% figure in the report is for 30 features, where the
++    # structural columns let it fit in 10 of 63.
++    claim('§13.88 shape-only features collapse in every fold',
++          float(_c41 / _n41), 1.0, 0.05)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

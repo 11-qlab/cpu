@@ -72,6 +72,15 @@ A proxy test on real GPU counter data (AgentPerfBench, 148k Nsight Compute
 profiles) found the counter improves the tail (p90 43.8% → 34.7%) and does nothing
 for the median or the ranking.
 
+> **Not reproducible from this package.** The script (`exp_counters_gpu.py`) and
+> the 148k-row parquet were in the working tree during the session that ran this
+> and are not included here: the sandbox working directory is wiped between
+> sessions and only the report and code were carried forward. The finding is
+> recorded because it is the only measurement of the counter hypothesis on real
+> data, but treat the two numbers as reported rather than verified. Re-running
+> needs the AgentPerfBench profile set downloaded again; the experiment is about
+> 20 lines once the parquet is present.
+
 ## 4. Surrogate families that lose
 
 320 training labels, 15 paired splits against the incumbent (GBM on log latency).

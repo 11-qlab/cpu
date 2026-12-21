@@ -1,0 +1,162 @@
+From 957c073e9ddc8967d252665411f33bcb144c9cea Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 08:17:08 +0000
+Subject: [PATCH 059/128] research: cross-machine transfer fails, and
+ calibration cannot fix it
+
+A strategic review listed cross-machine transfer as an open gap. 441 candidates
+were measured on both an x86 harness and the ARM64 one, so it can be tested now.
+
+                        median err   p90   within +-40%
+  ARM64 5-fold              1.5%    6.9%          98%
+  x86 only, zero-shot      53.7%   90.1%          34%
+  x86 + global scale       49.7%  178.2%          40%
+  x86 + 5 ARM64 labels     53.8%  230.4%          40%
+  x86 + 20 ARM64 labels    53.9%  215.9%          40%
+
+ADDING ARM64 LABELS DOES NOT HELP -- five leave it at 53.8%, twenty at 53.9%. The
+opposite of the backend-onboarding result, where five labels took a new class from
+20-270% to 7-41%.
+
+WHY: the machine effect is not a scale factor. The ARM64/x86 ratio by group:
+
+  conv/direct    2.40x  (p10-p90 1.21-6.01)
+  conv/fft       1.61x  (1.05-2.65)
+  conv/im2col    0.70x  (0.59-0.84)
+  conv/winograd  0.73x  (0.05-6.04)
+  matmul         2.12x  (1.81-2.49)
+  pool           1.08x  (0.87-1.15)
+
+ARM64 is 2.4x SLOWER on direct conv and 1.4x FASTER on im2col. The machines
+disagree about which implementation is better, not merely how fast it runs. A
+level correction cannot repair a ranking difference, and even an ORACLE per-group
+calibration -- the ceiling for any group-level correction -- reaches only 28.6%
+median.
+
+SO: a surrogate is machine-specific, and labels from another machine are not a
+substitute. The Spearman of 0.814 is misleading as a transfer claim: correlation
+between machines says the same candidates are broadly fast or slow, not that a
+model can predict them. The five-label onboarding recipe works for a new
+implementation on a known machine; it does not work for a new machine.
+
+- report 13.51, paper threats section + Table 12 (18 pages), verify_claims +7 (204).
+---
+ HANDOFF_REPORT.md | 60 +++++++++++++++++++++++++++++++++++++++++++++++
+ verify_claims.py  | 30 ++++++++++++++++++++++++
+ 2 files changed, 90 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index d469e73..d5507e1 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3630,6 +3630,66 @@ sits exactly where the curve breaks, between 4.36% and 65.20%. Any uncertainty-
+ aware system can run this diagnostic, which makes it more transferable than the
+ threshold itself.
+ 
++## 13.51 Cross-machine transfer fails, and calibration cannot fix it
++
++441 candidates were measured on both machines — x86 (the NumPy harness) and ARM64
++(XNNPACK) — so the transfer question can be answered directly rather than argued.
++
++| | |
++|---|---|
++| median latency | ARM64 38.7 µs, x86 32.0 µs (1.21×) |
++| **Spearman between the two machines** | **+0.814** |
++
++The ordering largely transfers. Point prediction does not:
++
++| training data | median error | p90 | within ±40% |
++|---|---|---|---|
++| ARM64, 5-fold (within-machine) | **1.5%** | 6.9% | 98% |
++| x86 only, zero-shot | 53.7% | 90.1% | 34% |
++| x86 + global scale correction | 49.7% | 178.2% | 40% |
++| x86 + 5 ARM64 labels | 53.8% | 230.4% | 40% |
++| x86 + 20 ARM64 labels | 53.9% | 215.9% | 40% |
++
++**Adding ARM64 labels does not help.** Five labels leave it at 53.8%, twenty at
++53.9%. This is the opposite of the backend-onboarding result in §5.10, where five
++labels brought a new class from 20–270% to 7–41%.
++
++### Why
++
++Because the machine effect is not a scale factor. The ARM64/x86 ratio by group:
++
++| group | n | median ratio | p10–p90 |
++|---|---|---|---|
++| conv/direct | 176 | **2.40×** | 1.21–6.01 |
++| conv/fft | 72 | 1.61× | 1.05–2.65 |
++| conv/im2col | 72 | **0.70×** | 0.59–0.84 |
++| conv/winograd | 72 | 0.73× | 0.05–6.04 |
++| matmul/basic | 27 | 2.12× | 1.81–2.49 |
++| pool/basic | 16 | 1.08× | 0.87–1.15 |
++| reduce/basic | 6 | 0.92× | 0.72–1.19 |
++
++ARM64 is **2.4× slower** on direct convolution and **1.4× faster** on im2col. The
++two machines do not merely run at different speeds; they disagree about which
++implementation is better. A level correction cannot fix a ranking difference, and
++within conv/direct the ratio spans 1.21 to 6.01, so even a per-group shift is a
++poor approximation.
++
++Even an **oracle** per-group calibration — using the true ratio for each group,
++which is the ceiling for any group-level correction — reaches only 28.6% median
++and 120.8% p90.
++
++### What this means
++
++**A surrogate is machine-specific, and labels from another machine are not a
++substitute.** This is a stronger statement than the threats section previously
++made. It also explains why the Spearman of 0.814 is misleading as a transfer
++claim: correlation between machines says the same candidates are broadly fast or
++slow, not that a model can predict them.
++
++The practical consequence: budget for labelling each machine. The five-label
++onboarding recipe works for a new *implementation on a known machine*, and does
++not work for a new machine.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/verify_claims.py b/verify_claims.py
+index 9157dde..3145244 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -960,6 +960,36 @@ def main():
+     claim('§13.49 swap reduction at K=50',
+           float((_sw[50][0] - _sw[50][1]) / _sw[50][0] * 100), 61.0, 12.0)
+ 
++    # ---- §13.51 cross-machine transfer -------------------------------
++    _ax = pd.read_csv('data/bench_median_513.csv').set_index('key')
++    _xx = pd.read_csv('data/bench_numpy.csv').set_index('key')
++    _kk9 = [k for k in _xx.index if k in _ax.index]
++    _ta9 = _ax.loc[_kk9, 'latency_s'].to_numpy(float)
++    _tx9 = _xx.loc[_kk9, 'latency_s'].to_numpy(float)
++    _X9 = _ax.loc[_kk9, list(features.V3_NAMES)].to_numpy(float)
++    claim('§13.51 shared candidates', len(_kk9), 441, 0)
++    claim('§13.51 cross-machine spearman',
++          float(np.corrcoef(pd.Series(_tx9).rank(), pd.Series(_ta9).rank())[0, 1]),
++          0.814, 0.05)
++    _m9 = _M._make('gp').fit(_X9, np.log(_tx9))
++    _p9x = np.exp(_m9.predict(_X9))
++    claim('§13.51 x86->ARM64 zero-shot',
++          float(np.median(np.abs(_p9x - _ta9) / _ta9 * 100)), 53.7, 8.0)
++    _pc9 = _p9x * np.median(_ta9 / _tx9)
++    claim('§13.51 global scale correction barely helps',
++          float(np.median(np.abs(_pc9 - _ta9) / _ta9 * 100)), 49.7, 8.0)
++    _grp9 = (_ax.loc[_kk9, 'op'] + '/' + _ax.loc[_kk9, 'variant']).to_numpy()
++    _ratios9 = {}
++    for _g9 in set(_grp9):
++        _s9 = _grp9 == _g9
++        if _s9.sum() >= 5:
++            _ratios9[_g9] = float(np.median(_ta9[_s9] / _tx9[_s9]))
++    claim('§13.51 direct conv is 2.4x slower on ARM64',
++          _ratios9['conv/direct'], 2.40, 0.25)
++    claim('§13.51 im2col is faster on ARM64', _ratios9['conv/im2col'], 0.70, 0.12)
++    claim('§13.51 the machine effect is not uniform',
++          float(max(_ratios9.values()) / min(_ratios9.values())), 3.4, 1.0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

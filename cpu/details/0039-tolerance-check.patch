@@ -1,0 +1,107 @@
+From 98f393027134c9093e52c455e7e8ce1845cb5019 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 21:07:06 +0000
+Subject: [PATCH] research: the existing measurement setup already meets the g
+ tolerance
+
+13.40 established the fixed-g refit needs g to about +-0.05. A review translated
+that into a timing requirement; the arithmetic checks out:
+
+  at N=4096, log(4096)=8.32, so +0.30 in g injects 2.50 in log space
+    = exp(2.50) ~ 12x in runtime -- that is the 31.4% -> 244.6% jump
+  g = (Delta2-Delta1)/log(N2/N1) and log(4)=1.386, so +-0.05 on g needs the
+    Delta difference accurate to 0.069 in log space, about +-7%
+
+THE MEASURED NOISE CLEARS IT. The two N=4096 reduce points are already in the
+five-session data:
+
+  C=1: 2.08 2.08 2.08 2.08 1.92    spread 8.01%
+  C=4: 9.77 9.85 9.85 9.85 9.85    spread 0.79%
+
+  Delta(4096) per session: 1.548 1.556 1.556 1.556 1.633
+  sd 0.0355 in log space, against the 0.0693 requirement.
+
+Projected to the full design (two independent Deltas, median of 5):
+  one session   0.0502  -> passes
+  median of 5   0.0225  -> passes by 3x
+  implied 95% CI on g: +-0.032, against a band of +-0.10 from centre
+
+So the existing policy delivers g to +-0.032 and the measurement would have to be
+off by 3.2x its projected 95% error to leave the safe band. No extra repeats are
+needed and N2=16384 is adequate; the review's levers (more repeats, or N2=65536
+to halve the amplification) are available but unnecessary at this precision.
+
+ONE THING TO WATCH: the C=1 point at N=4096 is only 2.08us and its one bad
+session (1.92us) produced the entire 8% spread. At that scale timer resolution
+matters. N=16384 C=1 will be roughly 4-5us by extrapolation, with better relative
+precision, so it should be at least as clean -- but if it lands below 3us, expect
+the same single-session dips and prefer more repeats for that one point.
+
+- report 13.41.
+---
+ HANDOFF_REPORT.md | 49 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index ff8ed3b..e1f854d 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3057,6 +3057,55 @@ Verified: a hypothetical run giving g = 0.539 is refused. Seven tests cover the
+ three verdicts, input validation, the measured-ratio reproduction, the refusal,
+ and the in-range refit.
+ 
++## 13.41 The existing measurement setup already meets the g tolerance
++
++§13.40 established that the fixed-`g` refit needs `g` accurate to about ±0.05.
++A review translated that into a timing requirement, and the arithmetic checks out:
++
++- at N = 4096, `log(4096) = 8.32`, so an error of +0.30 in `g` injects
++  0.30 × 8.32 = 2.50 in log space — `exp(2.50) ≈ 12×` in runtime. That is the
++  31.4% → 244.6% jump in the sensitivity table.
++- `g = (Δ(N₂) − Δ(N₁)) / log(N₂/N₁)`, and `log(16384/4096) = 1.386`, so ±0.05 on
++  `g` needs the Δ difference accurate to **±0.069 in log space, about ±7%**.
++
++### The measured noise clears that, with margin
++
++The two N = 4096 reduce points are already in the five-session data. Their
++session-to-session behaviour:
++
++| C | s0 | s1 | s2 | s3 | s4 | spread |
++|---|---|---|---|---|---|---|
++| 1 | 2.08 | 2.08 | 2.08 | 2.08 | 1.92 | 8.01% |
++| 4 | 9.77 | 9.85 | 9.85 | 9.85 | 9.85 | 0.79% |
++
++Δ(4096) per session is `[1.548, 1.556, 1.556, 1.556, 1.633]` — **sd 0.0355 in log
++space**, against the 0.0693 requirement. One session already passes by 2×.
++
++Projecting to the full design (two Δ values, independent, median of 5 sessions):
++
++| | value | vs 0.0693 |
++|---|---|---|
++| one session | 0.0502 | passes |
++| median of 5 | **0.0225** | passes by 3× |
++| implied 95% CI on g | **±0.032** | band is ±0.10 from centre |
++
++So the existing policy — median of five sessions — delivers `g` to ±0.032, and the
++measurement would have to be off by 3.2× its projected 95% error to leave the
++safe band.
++
++**No extra repeats are needed, and N₂ = 16384 is adequate.** The review's levers
++(increase the repeat count, or push N₂ to 65536 to halve the amplification) are
++available but unnecessary at this precision.
++
++### The one thing to watch
++
++The C = 1 point at N = 4096 is only 2.08 µs, and its one bad session (1.92 µs)
++produced the entire 8% spread. At that scale, timer resolution matters. The
++N = 16384 C = 1 point will be roughly 4–5 µs by extrapolation, which has better
++relative precision, so it should be at least as clean — but if it lands below
++3 µs, expect the same single-session dips and prefer more repeats for that one
++point.
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+

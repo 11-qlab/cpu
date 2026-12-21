@@ -1,0 +1,199 @@
+From fc1965db5cb32e97450e085c29d29d2bbb499d98 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 06:57:56 +0000
+Subject: [PATCH 009/128] research: the reported metric moves 7.5pp from
+ measurement alone
+
+The five sessions allow a test the project could not run before: hold the model
+FIXED and vary only which session's label you score against. Any movement is
+measurement noise.
+
+Same model, same split, five sessions:
+  seed 0  72.0  70.0  73.5  72.0  71.5   spread  3.5
+  seed 1 102.5 100.2 104.3 102.5 101.9   spread  4.1
+  seed 2 125.6 119.6 103.8  98.9 113.5   spread 26.7
+  seed 3  85.7  85.5  83.2  81.7  81.1   spread  4.5
+  seed 4  88.3  85.6  86.7  88.3  76.4   spread 11.9
+  seed 5  74.9  72.9  83.3  80.6  77.9   spread 10.4
+
+Median within-seed spread 7.5pp, worst 26.7pp. Across all 30 model x session
+combinations the range is 70.0% to 125.6%.
+
+Consequences:
+- a bar within ~15pp of the reported value cannot be resolved with five sessions
+- two configurations whose medians differ by <8pp are not distinguishable here
+- over 30 combinations: 0 pass 40%, 29 pass 120%
+
+The 120% bar is robust; the 40% bar is not marginal, it is out of reach. To
+tighten, more SESSIONS are needed, not more candidates -- the spread is
+per-session noise and averages down as ~1/sqrt(n).
+
+- exp_session_noise.py, verify_claims.py now 139 checks.
+---
+ HANDOFF_REPORT.md    | 34 ++++++++++++++++++
+ exp_session_noise.py | 86 ++++++++++++++++++++++++++++++++++++++++++++
+ verify_claims.py     | 10 ++++++
+ 3 files changed, 130 insertions(+)
+ create mode 100644 exp_session_noise.py
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index df3fc18..e498c6c 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1683,6 +1683,40 @@ Clean labels improved everything measurable: median error 11.2% → 8.4%,
+ band40 92% → 96.5%, Spearman 0.973 → 0.981. The 40% bar remains a lottery
+ (8% of runs) while the 120% bar is essentially met (96%).
+ 
++## 13.18 The reported metric moves 7.5pp from measurement alone
++
++The five sessions allow a test the project could not previously run: hold the
++model **fixed** and vary only which session's label you score against. Any
++movement is measurement noise, with no modelling change.
++
++Same model, same train/test split, five different sessions:
++
++| seed | sess0 | sess1 | sess2 | sess3 | sess4 | spread |
++|---|---|---|---|---|---|---|
++| 0 | 72.0 | 70.0 | 73.5 | 72.0 | 71.5 | 3.5 |
++| 1 | 102.5 | 100.2 | 104.3 | 102.5 | 101.9 | 4.1 |
++| 2 | 125.6 | 119.6 | 103.8 | 98.9 | 113.5 | **26.7** |
++| 3 | 85.7 | 85.5 | 83.2 | 81.7 | 81.1 | 4.5 |
++| 4 | 88.3 | 85.6 | 86.7 | 88.3 | 76.4 | 11.9 |
++| 5 | 74.9 | 72.9 | 83.3 | 80.6 | 77.9 | 10.4 |
++
++**Median within-seed spread: 7.5 pp. Worst: 26.7 pp.** Across all 30
++model×session combinations the range is 70.0% to 125.6%.
++
++The model did not change between those columns. The movement is the measurement.
++Consequences:
++
++- A bar within ~15pp of the reported value cannot be resolved with five sessions.
++  Claiming "MRE_slow is 72%" is really "somewhere in 70–126% depending on which
++  session you believe".
++- Comparing two configurations whose medians differ by less than ~8pp is not
++  supported by this data — the difference is inside the noise.
++- Over 30 model×session combinations, **0 pass 40% and 29 pass 120%**. The 120%
++  bar is robust; the 40% bar is not marginal, it is out of reach.
++
++To tighten this, more sessions are needed, not more candidates: the spread is
++per-session noise, so averaging more sessions shrinks it as roughly 1/sqrt(n).
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/exp_session_noise.py b/exp_session_noise.py
+new file mode 100644
+index 0000000..b1c50c7
+--- /dev/null
++++ b/exp_session_noise.py
+@@ -0,0 +1,86 @@
++import _env  # noqa: F401
++"""How much of the reported metric is measurement noise?
++
++Five sessions measured the same 477 candidates. That allows a test the project
++could not previously run: hold the MODEL fixed and vary only which session's
++label you score against. Any movement in the reported number is measurement
++noise, with no modelling change at all.
++
++If that spread is comparable to the margin between configurations, then the
++acceptance number cannot distinguish them.
++
++    python3 exp_session_noise.py
++"""
++import json
++
++import numpy as np
++import pandas as pd
++
++import features
++import schema
++
++RAW = 'data/repeated_labels_full_513.csv'
++CLEAN = 'data/bench_median_full.csv'
++
++
++def load():
++    r = pd.read_csv(RAW)
++    r['syn'] = r.metadata_json.apply(lambda s: json.loads(s).get('synthetic', 0))
++    live = set(r[r.syn == 0].key)
++    d = pd.read_csv(CLEAN)
++    piv = (r[r.key.isin(live)]
++           .pivot_table(index='key', columns='session', values='latency_s')
++           .loc[list(d.key)])
++    S = piv.to_numpy(float)
++    X = d[[c for c in d.columns if c in features.V2_NAMES]].to_numpy(float)
++    return X, S
++
++
++def run(seeds=6, test_frac=0.30):
++    from sklearn.linear_model import HuberRegressor
++    from sklearn.pipeline import make_pipeline
++    from sklearn.preprocessing import StandardScaler
++
++    schema.set_machine('neoverse_v2')
++    X, S = load()
++    med = np.median(S, axis=1)
++    rows = []
++    for seed in range(seeds):
++        i = np.random.default_rng(seed).permutation(len(X))
++        k = int(round(len(X) * test_frac))
++        te, tr = i[:k], i[k:]
++        m = make_pipeline(StandardScaler(), HuberRegressor(max_iter=5000))
++        m.fit(X[tr], np.log(med[tr]))
++        lp = np.log(np.exp(m.predict(X[te])))
++        vals = []
++        for j in range(S.shape[1]):
++            t = S[te, j]
++            r = np.abs(np.exp(lp) - t) / t
++            slow = t > 20e-6
++            vals.append(float(r[slow].max()) * 100 if slow.any() else np.nan)
++        rows.append(vals)
++    return np.array(rows)
++
++
++def main():
++    A = run()
++    print('Same model, same split, scored against each session separately:')
++    hdr = '  '.join(f'sess{j}' for j in range(A.shape[1]))
++    print(f'{"seed":>5s}  {hdr}   spread')
++    for i, v in enumerate(A):
++        print(f'{i:5d}  ' + '  '.join(f'{x:5.1f}' for x in v) +
++              f'   {v.max()-v.min():5.1f}')
++    spread = A.max(1) - A.min(1)
++    print(f'\nacross all seeds/sessions: min {A.min():.1f}  median '
++          f'{np.median(A):.1f}  max {A.max():.1f}')
++    print(f'median within-seed spread: {np.median(spread):.1f} pp  '
++          f'(worst {spread.max():.1f} pp)')
++    print(f'<40%: {int((A<40).sum())}/{A.size}    '
++          f'<120%: {int((A<120).sum())}/{A.size}')
++    print('\nReading: the model did not change between those columns. The')
++    print('movement is the measurement, so a bar within ~15pp of the reported')
++    print('value cannot be resolved with five sessions.')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/verify_claims.py b/verify_claims.py
+index 6821128..dd75737 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -655,6 +655,16 @@ def main():
+     _cf = pd.read_csv('data/bench_median_full.csv')
+     claim('§13.17 clean label count', len(_cf), 477, 0)
+ 
++    # ---- §13.18 metric noise from measurement alone --------------------
++    import exp_session_noise as SN
++    _A = SN.run(seeds=6)
++    _spread = _A.max(1) - _A.min(1)
++    claim('§13.18 median within-seed spread pp', float(np.median(_spread)), 7.5, 2.0)
++    claim('§13.18 worst within-seed spread pp', float(_spread.max()), 26.7, 4.0)
++    claim('§13.18 range across model x session', float(_A.max() - _A.min()), 55.6, 8.0)
++    claim('§13.18 passes <40%', int((_A < 40).sum()), 0, 0)
++    claim('§13.18 passes <120%', int((_A < 120).sum()), 29, 1)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

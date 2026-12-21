@@ -1,0 +1,7 @@
+# Data files are byte-exact. Without this, git normalises CRLF to LF in patches
+# and the applied tree differs from the committed one (found by applying the
+# patch series to a clone and diffing: data/gpu_kernelbench_v3.csv differed by
+# 2072 lines of line endings only).
+*.csv -text
+*.parquet binary
+*.json -text

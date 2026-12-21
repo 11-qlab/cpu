@@ -1,0 +1,36 @@
+From e2ead109bc676fe709a0ef2407874536a2980568 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 11:04:23 +0000
+Subject: [PATCH 067/128] fix: mark data files -text so patches preserve their
+ bytes
+
+Applying the patch series to a clone and diffing against HEAD showed one file
+differing: data/gpu_kernelbench_v3.csv, 2072 lines, line endings only. git am
+normalises CRLF to LF unless the path is marked.
+
+Found by actually applying the series rather than assuming it worked. A patch
+series that applies with 65 commits and a clean exit code still produced a tree
+that was not byte-identical to the one committed.
+
+- .gitattributes
+---
+ .gitattributes | 7 +++++++
+ 1 file changed, 7 insertions(+)
+ create mode 100644 .gitattributes
+
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..8328033
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,7 @@
++# Data files are byte-exact. Without this, git normalises CRLF to LF in patches
++# and the applied tree differs from the committed one (found by applying the
++# patch series to a clone and diffing: data/gpu_kernelbench_v3.csv differed by
++# 2072 lines of line endings only).
++*.csv -text
++*.parquet binary
++*.json -text
+-- 
+2.39.5
+

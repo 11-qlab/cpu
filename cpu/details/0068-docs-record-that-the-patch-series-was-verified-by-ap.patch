@@ -1,0 +1,76 @@
+From 25f2b7d4062d592aa9ff091560f10b0d4013ad39 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 11:13:36 +0000
+Subject: [PATCH 068/128] docs: record that the patch series was verified by
+ applying it
+
+Until now the series had never been tested as a series. Each patch was generated
+when its commit was made; nothing checked that they composed.
+
+Applying them to a clone found three problems:
+
+1. THREE COMMITS HAD NO PATCH AT ALL (58a60019, 67b0d45a, 959554da). The series
+   summed to 91 commits against a 67-commit history -- the arithmetic not closing
+   is how it surfaced.
+
+2. THE NUMBERING HAD DRIFTED. Patch files were named after whatever commit was
+   current rather than the position in the series.
+
+3. ONE FILE DID NOT ROUND-TRIP. After regenerating from the squash point (4b397a1),
+   git am applied all 65 patches with a clean exit and produced a tree differing in
+   exactly one file: data/gpu_kernelbench_v3.csv, 2,072 lines, CRLF against LF.
+   .gitattributes now marks *.csv -text, but the patch that first adds that file
+   predates the attribute.
+
+The verification is the point: a series that applies with a clean exit code still
+produced a tree that was not byte-identical to the committed one. Exit status is
+not evidence.
+
+Series is now 0001 (29 commits squashed as 4b397a1) + 0002..0066 (65 commits), and
+cpu/ is documented as the authoritative tree.
+
+- .gitattributes, report 13.55, README caveat.
+---
+ HANDOFF_REPORT.md | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 702b04a..ca1c1b6 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3872,6 +3872,32 @@ python3 correctness_check.py --all
+ 
+ That covers the 72 XNNPACK candidates; the C kernels need `gcc` wherever they run.
+ 
++## 13.55 The patch series was verified by applying it
++
++The package ships 66 patches plus a complete working tree. Until now the series had
++never been tested as a series — each patch was generated when its commit was made,
++and nothing checked that they composed.
++
++Applying them to a clone found three problems:
++
++1. **Three commits had no patch at all.** `58a60019`, `67b0d45a` and `959554da`
++   were committed without `git format-patch`. The series summed to 91 commits
++   against a 67-commit history, which is how it surfaced: the arithmetic did not
++   close.
++2. **The numbering had drifted** — patch files were named after the commit that
++   happened to be current, not the position in the series.
++3. **One file did not round-trip.** After regenerating the series from the squash
++   point, `git am` applied all 65 patches cleanly and produced a tree differing in
++   exactly one file: `data/gpu_kernelbench_v3.csv`, 2,072 lines, CRLF against LF.
++   `.gitattributes` now marks `*.csv -text`, but the patch that first adds that
++   file predates the attribute, so it carries normalised content.
++
++The verification is the point: a series that applies with a clean exit code still
++produced a tree that was not byte-identical to the committed one. Exit status is
++not evidence.
++
++**`cpu/` is the authoritative tree.** The patches are the history.
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+

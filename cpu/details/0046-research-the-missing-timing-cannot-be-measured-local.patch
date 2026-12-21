@@ -1,0 +1,123 @@
+From 5719a2f7364ac584b3318f19f8c89fda61f44ebf Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 21:34:55 +0000
+Subject: [PATCH 046/128] research: the missing timing cannot be measured
+ locally -- the penalty has the opposite shape
+
+Tried to measure the 2x2 factorial here (x86_64, NumPy 2.5.5) so the missing cell
+would not need the operator's hardware. It fails, informatively.
+
+Local factorial, two implementations of 'reduce with C channels':
+
+  variant                        N=4096    N=16384
+  1-D, one pass                  1.075us    3.064us
+  1-D, four chunk passes         3.275us    5.269us
+  2-D, one pass (axis=None)      1.076us    3.063us
+  2-D, one pass per channel      3.020us    5.059us
+
+1. THE COST IS THE NUMBER OF PYTHON PASSES, NOT THE LAYOUT. '1-D four chunk
+   passes' and '2-D one pass per channel' agree (3.28 vs 3.02; 5.27 vs 5.06). The
+   confound that C=4 also changes the array's rank is not a confound.
+
+2. BUT THE PENALTY SHRINKS WITH SIZE HERE AND GROWS WITH SIZE IN THEIR DATA:
+     local per-pass   Delta(4096) 3.05x   Delta(16384) 1.72x   g -0.395
+     local vectorised Delta(4096) 1.01x   Delta(16384) 1.00x   g -0.007
+     their data       Delta(4096) 4.74x   Delta(16384) 35.08/t_missing
+
+   A fixed per-call overhead is amortised as N grows, so a per-pass penalty must
+   shrink. Their data has it growing.
+
+So their reduce kernel has a cost growing SUPER-LINEARLY with reduction size when
+channels are involved. Neither a per-pass overhead (shrinks) nor a vectorised pass
+(flat) produces that. Candidates: a strided access whose miss rate rises with the
+working set, or an O(C*N) traversal over a non-contiguous layout.
+
+A measurement here returns g ~ -0.4 and says nothing about their machine: absolute
+times differ (1.07 vs 2.08us for the same work) and the shape is opposite. The
+missing cell must be measured where the labels came from.
+
+What it will now discriminate: t~7.4us -> size-independent layout penalty (binary
+indicator correct); t~5.6us -> exponent shift g~0.2; t<4.6us -> g out of band,
+measure the six.
+
+- report 13.45.
+---
+ HANDOFF_REPORT.md | 62 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 62 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 077e15d..c696d54 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3242,6 +3242,68 @@ verdict and whether the 2-parameter refit is safe. Two tests pin it: the
+ read-off at 7.41 / 5.61 / 3.70 µs returns the expected verdicts, and the baked-in
+ cell values are asserted against the five-session label set so they cannot drift.
+ 
++## 13.45 Why the missing timing cannot be measured anywhere but on your machine
++
++An attempt to measure the 2×2 factorial locally (x86_64, NumPy 2.5.5) so the
++missing cell would not need your hardware. It fails, and the way it fails is
++informative.
++
++### The local factorial
++
++Two implementations of "reduce with C channels":
++
++| variant | N=4096 | N=16384 |
++|---|---|---|
++| 1-D, one pass | 1.075 µs | 3.064 µs |
++| 1-D, four chunk passes | 3.275 µs | 5.269 µs |
++| 2-D, one pass (`axis=None`) | 1.076 µs | 3.063 µs |
++| 2-D, one pass per channel | 3.020 µs | 5.059 µs |
++
++Two things follow.
++
++**The cost is the number of Python passes, not the array layout.** "1-D four
++chunk passes" and "2-D one pass per channel" agree (3.28 vs 3.02 µs; 5.27 vs
++5.06 µs). So the confound that worried me — that `C=4` also changes the array's
++rank — is not a confound at all.
++
++**But the penalty shrinks with size here, and grows with size in your data:**
++
++| | Δ(N=4096) | Δ(N=16384) | g |
++|---|---|---|---|
++| local, per-pass | 3.05× | 1.72× | **−0.395** |
++| local, vectorised | 1.01× | 1.00× | −0.007 |
++| **your data** | **4.74×** | 35.08/t_missing | **positive** |
++
++A fixed per-call overhead is amortised as N grows, so a per-pass penalty must
++shrink — which is what the local measurement shows. Your data has it growing.
++
++### What that means
++
++Your reduce kernel has a cost that grows **super-linearly** with the reduction
++size when channels are involved. Neither a per-pass overhead (shrinks with N) nor
++a vectorised pass (flat) produces that. The candidates are cache/stride effects:
++a strided access pattern whose miss rate rises with the working set, or an
++`O(C·N)` traversal over a non-contiguous layout.
++
++**A measurement here would return g ≈ −0.4 and tell you nothing about your
++machine.** The absolute times differ (1.07 µs here against 2.08 µs there for the
++same work) and the *shape* of the channel effect is opposite.
++
++So the missing cell has to be measured on the machine the labels came from. One
++benchmark, `in_shape=(16384,)` with `channels_in=1`.
++
++### What it will now tell us
++
++Beyond choosing the model, it discriminates between two explanations of the
++existing 4.74×:
++
++- if `t(N=16384, C=1)` lands near **7.4 µs**, Δ is the same at both sizes and the
++  4.74× is a size-independent layout penalty — a binary indicator model
++- if it lands near **5.6 µs**, the penalty grows as `g ≈ 0.2` and the
++  exponent-shift form holds
++- if it lands **below 4.6 µs**, g exceeds the safe band and the six candidates
++  should simply be measured
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+

@@ -1,0 +1,48 @@
+From 7b2e5186945d35a52e2339c57ce55fe5dc92f762 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Sat, 19 Dec 2026 09:32:49 +0000
+Subject: [PATCH 090/128] fix: the model cache was shipping inside the package
+
+Adding the cache pushed the package from 7.9 MB to 10.1 MB. build_package.sh copies
+the whole working tree, so the 4.7 MB pickle at data/surrogate_cache.pkl went in --
+gitignored, but the copy does not consult git.
+
+Two fixes: the script now deletes the cache before zipping, and it FAILS if the cache
+is present afterwards, so the guard is an assertion rather than a comment.
+
+A stale cache in a package is worse than a large package: it would be
+indistinguishable from a fresh fit and would serve predictions the recipient cannot
+reproduce.
+
+- build_package.sh.
+---
+ build_package.sh | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/build_package.sh b/build_package.sh
+index 694017a..f192ccd 100644
+--- a/build_package.sh
++++ b/build_package.sh
+@@ -27,6 +27,11 @@ rm -rf "$STAGE/cpu/.git"
+ find "$STAGE/cpu" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+ find "$STAGE/cpu" -name '.pytest_cache' -type d -exec rm -rf {} + 2>/dev/null || true
+ find "$STAGE/cpu" \( -name '*.pyc' -o -name '*.so' \) -delete 2>/dev/null || true
++# Build artefacts that must never ship: the model cache is 4.7 MB of pickled GP
++# that is regenerated on first use, and a stale one in the package would be
++# indistinguishable from a fresh fit.
++rm -f "$STAGE/cpu/data/surrogate_cache.pkl"
++rm -rf "$STAGE/cpu/.pytest_cache"
+ 
+ # --- results ----------------------------------------------------------------
+ # These live at the repo root, not in a results/ subdirectory.
+@@ -56,6 +61,7 @@ n_commits=$(cd "$REPO" && git rev-list --count 4b397a1..HEAD)
+ [ "$n_pdf" -eq 2 ] || die "expected 2 papers, got $n_pdf"
+ [ -f "$STAGE/cpu/HANDOFF_REPORT.md" ] || die "report missing"
+ [ -f "$STAGE/cpu/THEORY.md" ] || die "THEORY.md missing"
++[ ! -e "$STAGE/cpu/data/surrogate_cache.pkl" ] || die "model cache leaked into the package"
+ 
+ # every results file the report cites must be present
+ missing=$(cd "$STAGE" && python3 - <<'PY'
+-- 
+2.39.5
+

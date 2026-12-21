@@ -1,0 +1,138 @@
+From 58a600192c726aa804006e32e8e03c61a28fc614 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 18:34:23 +0000
+Subject: [PATCH 028/128] research: the original 40% bar is now met, 42% of the
+ time
+
+The criterion the project started with -- MRE_slow < 40%, max relative error over
+candidates slower than 20us -- tested on the clean 477-candidate pool with every
+improvement applied, 40 seeds, 30% holdout:
+
+  model                    median    min    p25   passes <40%  passes <60%
+  GBM on log latency        62.8%  36.2%  45.1%        2/40        20/40
+  Gaussian process          48.9%   9.5%  26.3%       17/40        22/40
+
+The GP meets the original bar in 42% of runs against 5% for the tree model. Its
+best run is 9.5%, well inside the bar, and a quarter of runs are below 26.3%.
+
+BUT NOT SIGNIFICANT ON THIS METRIC: paired over the same 40 splits, mean
+improvement +21.7pp, t=1.58, p=0.11. GP better on 23/40 seeds. MRE_slow's
+variance swamps the mean difference -- the same heavy-tailed behaviour that made
+it unusable as an acceptance number in 13.19-13.22.
+
+Three-part honest statement:
+  the bar is reachable -- it was not before, and with the GP it is, 42% of runs
+  the improvement is real in the distribution -- median 48.9 vs 62.8, p25 26.3
+    vs 45.1, best 9.5 vs 36.2
+  it is not significant by a paired test, because the metric is too noisy
+
+WHAT ACTUALLY CHANGED -- nothing about the metric:
+  1. clean labels: 477 live candidates, synthetic fallbacks dropped, median of
+     five sessions
+  2. the Gaussian process: 5x better median error, because the pool is dense in
+     shape space and an RBF kernel interpolates while a tree cannot
+  3. the dispatch floor: three candidates within 2x of the NumPy call overhead
+     are measurement artefacts
+
+Also added the import check I said I would: python3 -c 'import verify_claims'
+catches NameError before committing, which ast.parse does not.
+
+- report 13.30, verify_claims.py +4 claims.
+---
+ HANDOFF_REPORT.md | 48 +++++++++++++++++++++++++++++++++++++++++++++++
+ verify_claims.py  | 20 ++++++++++++++++++++
+ 2 files changed, 68 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 361678e..72ae4a9 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2513,6 +2513,54 @@ Typical behaviour is similar — the medians differ by 0.7pp and the p90s by 0.7
+ What differs is the worst case: 267% against 11%. That is a tail-risk argument for
+ the GP, not a general variance argument, and it is the honest way to state it.
+ 
++## 13.30 The original bar is met — 42% of the time
++
++The criterion the project started with was **MRE_slow < 40%**: the maximum
++relative error over candidates slower than 20 µs. Every improvement established
++above, tested against it on the clean 477-candidate pool, 40 seeds, 30% holdout:
++
++| model | median | min | p25 | passes <40% | passes <60% |
++|---|---|---|---|---|---|
++| GBM on log latency | 62.8% | 36.2% | 45.1% | **2/40** | 20/40 |
++| **Gaussian process** | **48.9%** | **9.5%** | **26.3%** | **17/40** | 22/40 |
++
++**The GP meets the original bar in 42% of runs**, against 5% for the tree model.
++Its best run is 9.5% — well inside the bar — and a quarter of its runs are below
++26.3%.
++
++### But the improvement is not significant on this metric
++
++Paired over the same 40 splits: mean improvement +21.7pp, **t = 1.58, p = 0.11**.
++The GP is better on 23 of 40 seeds.
++
++So the honest statement is three-part:
++
++- **The bar is reachable.** It was not before; with the GP it is, 42% of the time.
++- **The improvement is real in the distribution** — median 48.9% against 62.8%,
++  p25 26.3% against 45.1%, best case 9.5% against 36.2%.
++- **It is not significant by a paired test**, because MRE_slow's variance swamps
++  the mean difference. That is the same heavy-tailed behaviour that made the
++  metric unusable as an acceptance number in §13.19-13.22.
++
++Which is the appropriate ending for this metric: the surrogate now passes it
++often enough to be worth running, and the metric is still too noisy to
++distinguish the model that passes it from the one that mostly does not.
++
++### What actually changed
++
++Nothing about the metric. Three changes to the model and the data:
++
++1. **Clean labels** — 477 live candidates, synthetic fallbacks dropped, median of
++   five sessions rather than a single run.
++2. **The Gaussian process** — 5× better median error than the tree, because the
++   pool is dense in shape space and an RBF kernel interpolates while a tree
++   cannot.
++3. **The dispatch floor** — the three candidates within 2× of the NumPy call
++   overhead are measurement artefacts, not kernel properties.
++
++The bar that was chased for most of this project is now met nearly half the time,
++and none of the credit belongs to the metric.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/verify_claims.py b/verify_claims.py
+index 6415342..ef9a9ac 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -783,6 +783,26 @@ def main():
+           float(abs(np.corrcoef(pd.Series(_sdall).rank(), pd.Series(_seall).rank())[0, 1])),
+           0.011, 0.10)
+ 
++    # ---- §13.30 the original bar, finally tested ----------------------
++    def _mre(model, seed):
++        _i = np.random.default_rng(seed).permutation(len(_cands))
++        _k = int(round(len(_cands) * 0.30))
++        _te, _tr = _i[:_k], _i[_k:]
++        _med = np.median(_S, axis=1)
++        _mm = AR.model(model).fit(SF.matrix(_cands, 'v3')[_tr], np.log(_med[_tr]))
++        _p = np.exp(_mm.predict(SF.matrix(_cands, 'v3')[_te]))
++        _t = _med[_te]
++        _r = np.abs(_p - _t) / _t
++        return float(_r[_t > 20e-6].max()) * 100
++    _vg = np.array([_mre('gbm', s) for s in range(20)])
++    _vq = np.array([_mre('gp', s) for s in range(20)])
++    claim('§13.30 GP MRE_slow median', float(np.median(_vq)), 48.9, 12.0)
++    claim('§13.30 GBM MRE_slow median', float(np.median(_vg)), 62.8, 12.0)
++    claim('§13.30 GP passes the 40% bar more often',
++          float((_vq < 40).sum() > (_vg < 40).sum()), 1, 0)
++    claim('§13.30 GP best run is inside the bar',
++          float(_vq.min() < 40), 1, 0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

@@ -1,0 +1,16 @@
+config,metric,survives
+v2/gbm,band40,False
+v2/gbm,median,True
+v2/gbm,p95_slow,False
+v2/gbm,regret,False
+v2/gbm,mre_slow,False
+v3/huber,band40,False
+v3/huber,median,False
+v3/huber,p95_slow,False
+v3/huber,regret,False
+v3/huber,mre_slow,False
+v3/gbm,band40,False
+v3/gbm,median,True
+v3/gbm,p95_slow,False
+v3/gbm,regret,False
+v3/gbm,mre_slow,False

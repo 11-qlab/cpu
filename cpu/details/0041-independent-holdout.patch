@@ -1,0 +1,113 @@
+From 735d5998ddb680d5a58189abf2706d66ff4b2af0 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 21:21:58 +0000
+Subject: [PATCH] research: independent holdout -- train on 400, predict 113
+ labelled later
+
+Every validation so far used random folds over the same pool. The pool growing
+provided a stronger test: the original label set had 400 candidates and 113 more
+were labelled later, so training on the first 400 and predicting the later 113 is
+a genuine independent holdout -- those candidates did not exist when the earlier
+numbers were produced.
+
+                        n   median     p90   worst   within +-40%
+  all 113             113    1.53%    7.1%     401%             99%
+  reliable (sd<=0.2)  110    1.50%    6.4%      25%            100%
+  declined              3   38.92%  328.8%     401%             67%
+
+By operator: conv 99 median 1.33% worst 25%; matmul 7 median 2.34% worst 13%;
+pool 6 median 11.25% worst 39%.
+
+110 of 113 later-labelled candidates are predicted to within 25%, median 1.50%,
+every one inside +-40%. The three the model declines are the small-latency ones
+at the dispatch floor, and it declines them for the right reason -- one would
+otherwise have been off by 401%.
+
+This is the cleanest generalisation evidence in the report: the test candidates
+were labelled after the training data was assembled, and the reliability gate
+selected exactly the three it should have.
+
+Limit recorded: the 113 contain no reduce candidates (all six were in the original
+400), so this says nothing about the one group that remains unpredictable.
+
+- report 13.42, verify_claims.py +4 claims (171).
+---
+ HANDOFF_REPORT.md | 33 +++++++++++++++++++++++++++++++++
+ verify_claims.py  | 17 +++++++++++++++++
+ 2 files changed, 50 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 9a260fc..8dce481 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3131,6 +3131,39 @@ So the C = 1 point at 2.08 µs is noisy for an ordinary reason — it is a 2 µs
+ measurement with a fixed overhead nearby — and extra repeats are a genuine lever
+ there rather than a wasted one.
+ 
++## 13.42 Independent holdout: train on 400, predict 113 unseen candidates
++
++Every validation so far used random folds over the same pool. A stronger test
++became available once the pool grew: the original label set had 400 candidates,
++and 113 more were labelled later. Training on the first 400 and predicting the
++later 113 is a genuine independent holdout — those candidates were not available
++when the earlier numbers were produced.
++
++| | n | median | p90 | worst | within ±40% |
++|---|---|---|---|---|---|
++| all 113 | 113 | 1.53% | 7.1% | 401% | **99%** |
++| **reliable (sd ≤ 0.2)** | **110** | **1.50%** | **6.4%** | **25%** | **100%** |
++| declined | 3 | 38.92% | 328.8% | 401% | 67% |
++
++By operator:
++
++| group | n | median | worst |
++|---|---|---|---|
++| conv | 99 | 1.33% | 25% |
++| matmul | 7 | 2.34% | 13% |
++| pool | 6 | 11.25% | 39% |
++
++**110 of 113 later-labelled candidates are predicted to within 25%, median
++1.50%, every one inside ±40%.** The three the model declines are the small
++latency ones at the dispatch floor, and it declines them for the right reason.
++
++This is the cleanest evidence in the report that the simulator generalises: the
++candidates were labelled after the model's training data was assembled, and the
++reliability gate selected exactly the three it should have.
++
++The 113 contain no `reduce` candidates — all six of those were in the original
++400 — so this test says nothing about the one group that remains unpredictable.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/verify_claims.py b/verify_claims.py
+index bd6cab1..2b04b3e 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -826,6 +826,23 @@ def main():
+     claim('§13.31 p95 gain survives N-B',
+           float(_d95.mean() > 1.96 * SS2.nb_se(_d95, len(_d95))), 1, 0)
+ 
++    # ---- §13.42 independent holdout: 400 -> 113 ----------------------
++    _d5 = pd.read_csv('data/bench_median_513.csv')
++    _old = set(pd.read_csv('data/bench_arm64_xnn.csv').key)
++    _mask = _d5.key.isin(_old).to_numpy()
++    _X5 = _d5[list(features.V3_NAMES)].to_numpy(float)
++    _y5 = _d5.latency_s.to_numpy(float)
++    _m5 = _M._make('gp').fit(_X5[_mask], np.log(_y5[_mask]))
++    _mu5, _sd5 = _m5.predict(_X5[~_mask], return_std=True)
++    _e5 = np.abs(np.exp(_mu5) - _y5[~_mask]) / _y5[~_mask] * 100
++    _ok5 = _sd5 <= 0.2
++    claim('§13.42 holdout: reliable count', int(_ok5.sum()), 110, 6)
++    claim('§13.42 holdout: median error', float(np.median(_e5[_ok5])), 1.50, 0.8)
++    claim('§13.42 holdout: worst reliable error',
++          float(_e5[_ok5].max()), 25.0, 12.0)
++    claim('§13.42 holdout: every reliable inside 40%',
++          float((_e5[_ok5] <= 40).all()), 1, 0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

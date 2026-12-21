@@ -1,0 +1,159 @@
+From 4eec171626106ff840e79bc0c656b5f681c86238 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Sat, 19 Dec 2026 09:42:55 +0000
+Subject: [PATCH 091/128] feat: flagged predictions are marked, and the OOD
+ result is recorded
+
+The operator ran autotune.py with its defaults -- conv2d 64x64 cin=3 cout=32 k=3 --
+which is outside the fitted pool (pool has H,W in 16/32/48, cout in 8/16):
+
+  variant    predicted   measured    error     sd
+  im2col       153.5us    396.5us   +61.3%   0.217
+  winograd     714.3us   1368.7us   +47.8%   0.209
+  direct      1879.7us   3451.7us   +45.5%   0.207
+
+EVERY MAGNITUDE IS ABOUT 50% OPTIMISTIC AND SPEARMAN(PREDICTED, MEASURED) = +1.000.
+The order is exactly right and every value is wrong by roughly a factor of two.
+
+That is the clearest demonstration in this project of why T2 separates the two uses of
+a surrogate: ranking and calibration are different properties, and extrapolation keeps
+one while losing the other. It also vindicates the sd gate -- all three predictions were
+flagged at sd 0.207-0.217, so the tool measured them instead of returning the
+prediction.
+
+THE OUTPUT NOW SAYS SO. Flagged rows are marked and a closing line explains that a
+large error against a flagged prediction is expected rather than a defect, and that the
+ranking is usable while the magnitudes are not. Without it the error column reads as
+model quality.
+
+Caveat recorded: n=3 on one shape from one operator run, so the ranking result is
+suggestive and consistent with the ranking tests elsewhere but is NOT a gated claim --
+it cannot be recomputed from the repository.
+
+The xnnpack failure is confirmed as the loader-path case, not the missing-shim case;
+benchmark.py already carries the LD_LIBRARY_PATH fix in its error text.
+
+- autotune.py output, report 13.70.
+---
+ HANDOFF_REPORT.md | 55 +++++++++++++++++++++++++++++++++++++++++++++++
+ autotune.py       | 26 +++++++++++++++++++---
+ 2 files changed, 78 insertions(+), 3 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 9ad1e9f..a47b814 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -4618,6 +4618,61 @@ machine and feature set.
+ 
+ Suite is now 137 passing, 17 skipped, 154 collected.
+ 
++## 13.70 Out of distribution: the ranking survives, the magnitudes do not
++
++The operator ran `autotune.py` with its defaults — conv2d 64x64, cin=3, cout=32, k=3 —
++which is **outside the fitted pool** (the pool has H,W in {16,32,48} and cout in
++{8,16}):
++
++| variant | predicted | measured | error | sd |
++|---|---|---|---|---|
++| im2col | 153.5 µs | 396.5 µs | **+61.3%** | 0.217 |
++| winograd | 714.3 µs | 1368.7 µs | +47.8% | 0.209 |
++| direct | 1879.7 µs | 3451.7 µs | +45.5% | 0.207 |
++
++**Every magnitude is about 50% optimistic. Spearman(predicted, measured) = +1.000.**
++
++The order is exactly right and every value is wrong by roughly a factor of two. This is
++the clearest demonstration in the project of why T2 separates the two uses of a
++surrogate: ranking and calibration are different properties, and extrapolation keeps
++one while losing the other.
++
++It also vindicates the sd gate. All three predictions carried sd 0.207–0.217, above the
++0.20 threshold, so the tool measured them instead of returning the prediction. Had it
++trusted them it would have reported im2col at 153 µs when the true figure is 396 µs.
++
++### What the tool now says
++
++A flagged prediction is one the model did not trust, so a large error against it is
++expected rather than a defect. The output marks flagged rows and says so:
++
++```
++xnnpack          113.58us   0.207     1 !
++im2col           153.49us   0.217     2 !
++...
++  ! 4 of 4 flagged (sd > 0.2): shape is outside the fitted pool.
++    The ranking is still usable; the magnitudes are not.
++```
++
++Without that line the error column reads as model quality. With it, the reader knows
++which half of the prediction they are looking at.
++
++### Caveat
++
++n = 3 measurements on one shape, from one operator run. The ranking result is
++suggestive and consistent with the ranking tests elsewhere in this report, but it is
++**not** a gated claim — it cannot be recomputed from the repository.
++
++### And the xnnpack cause is confirmed
++
++```
++xnnpack: RuntimeError: XNNPACK shim exists at .../libxnnpack_conv.so but the
++         loader cannot open it
++```
++
++That is the loader-path case, not the missing-shim case. `benchmark.py` already carries
++the fix in its error text: put `libXNNPACK.so` on `LD_LIBRARY_PATH`.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/autotune.py b/autotune.py
+index e2fffcd..4bbefb6 100644
+--- a/autotune.py
++++ b/autotune.py
+@@ -219,8 +219,14 @@ def main():
+             print(f'{len(cands)} variants for {describe(args)}\n')
+             print(f'{"variant":12s} {"predicted":>12s} {"sd":>7s} {"rank":>5s}')
+             for r in sorted(rows, key=lambda r: r['rank']):
++                flag = ' !' if r['sd'] > args.sd_gate else ''
+                 print(f'{r["candidate"]:12s} {r["predicted_us"]:10.2f}us '
+-                      f'{r["sd"]:7.3f} {r["rank"]:5d}')
++                      f'{r["sd"]:7.3f} {r["rank"]:5d}{flag}')
++            n_flag = sum(1 for r in rows if r['sd'] > args.sd_gate)
++            if n_flag:
++                print(f'\n  ! {n_flag} of {len(rows)} flagged (sd > '
++                      f'{args.sd_gate}): shape is outside the fitted pool.')
++                print('    The ranking is still usable; the magnitudes are not.')
+             print(f'\nPrediction only -- nothing measured. Drop --dry-run to '
+                   f'benchmark the top {args.budget}.')
+         return 0
+@@ -260,12 +266,26 @@ def main():
+ 
+     print(f'\n{describe(args)}')
+     print(f'{len(cands)} implementation variants\n')
+-    print(f'{"variant":12s} {"measured":>12s} {"predicted":>12s} {"error":>9s}')
++    print(f'{"variant":12s} {"measured":>12s} {"predicted":>12s} {"error":>9s} '
++          f'{"sd":>6s}')
+     for r in results:
+         err = (r['latency_us'] - r['predicted_us']) / r['latency_us'] * 100
+         mark = ' <- best' if r is best else ''
++        flag = ' !' if r['sd'] > args.sd_gate else ''
+         print(f'{r["variant"]:12s} {r["latency_us"]:10.2f}us '
+-              f'{r["predicted_us"]:10.2f}us {err:+8.1f}%{mark}')
++              f'{r["predicted_us"]:10.2f}us {err:+8.1f}% {r["sd"]:6.3f}{flag}{mark}')
++
++    # A flagged prediction is one the model did not trust, so a large error
++    # against it is expected rather than a defect. Saying so stops the error
++    # column being read as model quality when it is out-of-distribution behaviour.
++    n_flag = sum(1 for r in results if r['sd'] > args.sd_gate)
++    if n_flag:
++        print(f'\n  ! {n_flag} of {len(results)} predictions were flagged '
++              f'(sd > {args.sd_gate}): this shape is outside the fitted pool.')
++        print('    The model is being asked to extrapolate. Expect the measured '
++              'values to differ substantially,')
++        print('    and prefer the ranking over the magnitudes -- the ranking '
++              'survives extrapolation, the magnitudes do not.')
+     if failures:
+         print(f'\n{len(failures)} variant(s) could not run:')
+         for v, k, msg in failures:
+-- 
+2.39.5
+

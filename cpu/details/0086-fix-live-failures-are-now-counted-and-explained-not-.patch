@@ -1,0 +1,95 @@
+From 864cd7c17c1bdec1dc74da871a85a13789531c89 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Sat, 19 Dec 2026 06:35:06 +0000
+Subject: [PATCH 086/128] fix: live failures are now counted and explained, not
+ swallowed
+
+The first live run lost 72 of 513 candidates and the loader hid the reason:
+
+    except Exception:
+        continue
+
+A 14% loss rate was therefore invisible, and it is the one fact in this project that
+appears nowhere in the offline path -- offline mode reads stored labels and never
+encounters a kernel that fails to run.
+
+The loader now counts failures by exception type, prints one example of each with its
+candidate key and message, and states the loss rate explicitly. A candidate that cannot
+be benchmarked is a result about the pool, not noise to discard.
+
+- endtoend_demo.py, report 13.68.
+---
+ HANDOFF_REPORT.md |  6 ++++++
+ endtoend_demo.py  | 28 +++++++++++++++++++++++++++-
+ 2 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index b9b1bd9..0600e84 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -4501,6 +4501,12 @@ sweep. They are excluded from both arms, so the comparison is fair, but a 14% lo
+ on a live benchmark run is worth recording separately — it does not appear in any
+ offline simulation because offline mode reads stored labels.
+ 
++The original loader swallowed the reason with `except Exception: continue`, so the loss
++was invisible. It now counts failures by exception type, prints one example of each
++with its candidate key and message, and states the loss rate. A candidate that cannot
++be benchmarked is a result about the pool, not noise to discard — and the first live run
++is the only place that fact appeared in this entire project.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/endtoend_demo.py b/endtoend_demo.py
+index 81edcc8..20f0550 100644
+--- a/endtoend_demo.py
++++ b/endtoend_demo.py
+@@ -63,18 +63,44 @@ def _load_offline():
+ 
+ 
+ def _load_live(pool):
++    """Benchmark the pool, recording why any candidate fails.
++
++    A live run on the target machine lost 72 of 513 candidates and the original
++    code swallowed the reason with `except Exception: continue`, so the 14% loss
++    was invisible. Failures are now counted by exception type and the first few
++    messages are printed, because a candidate that cannot be benchmarked is a
++    result about the pool, not noise to discard.
++    """
++    import collections
+     import benchmark
+     X, y, keep = [], [], []
++    failures = collections.Counter()
++    examples = {}
+     for i, c in enumerate(pool):
+         try:
+             t, _syn = benchmark.run(c, repeat=7, warmup=3, use_min=False)
+-        except Exception:
++        except Exception as e:
++            kind = type(e).__name__
++            failures[kind] += 1
++            if kind not in examples:
++                examples[kind] = (c.key(), str(e)[:160])
+             continue
+         X.append([features.get(c, n) for n in features.V3_NAMES])
+         y.append(t)
+         keep.append(i)
+         if (i + 1) % 50 == 0:
+             print(f'  labelled {i + 1}/{len(pool)}', flush=True)
++    if failures:
++        n_fail = sum(failures.values())
++        print(f'\n  {n_fail} of {len(pool)} candidates could not be benchmarked '
++              f'({100 * n_fail / len(pool):.0f}%):')
++        for kind, n in failures.most_common():
++            print(f'    {kind}: {n}')
++            key, msg = examples[kind]
++            print(f'      e.g. {key}')
++            print(f'      {msg}')
++        print('  These are excluded from both arms, so the comparison stays fair,')
++        print('  but the loss rate is a property of the pool and worth reporting.')
+     return np.array(X, float), np.array(y, float), keep
+ 
+ 
+-- 
+2.39.5
+

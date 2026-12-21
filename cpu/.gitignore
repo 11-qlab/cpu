@@ -6,3 +6,5 @@ Testing/
 *.pkl
 data/*.pkl
 delete.txt*
+# autotuner model cache: rebuilt on demand, never committed
+data/surrogate_cache.pkl

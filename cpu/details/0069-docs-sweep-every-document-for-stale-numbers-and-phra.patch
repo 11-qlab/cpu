@@ -1,0 +1,72 @@
+From a4f7e40ff5b635d520730d8e10413440fc316826 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 11:42:47 +0000
+Subject: [PATCH 069/128] docs: sweep every document for stale numbers and
+ phrases
+
+Grepped the README, report and both paper scripts for the specific strings that
+have drifted before -- claim counts, test counts, patch counts, commit counts, and
+the 'five sessions' phrasing corrected two commits ago. Six survivors:
+
+  README   '48 patches, 51 commits'          -> 68 patches, 67 commits
+  README   '2,565 rows, five sessions each'  -> five back-to-back passes
+  report   'five repeated sessions per'      -> five back-to-back passes per
+  report   'The five sessions allow a test'  -> The five passes allow
+  report   'splits x sessions ... five sessions' -> passes
+  report   '209 claims, 124 tests' as canonical -> 222 and 144, with the older
+           values noted as historical
+
+The sweep is a grep for known-drifted strings rather than a diff against truth,
+so it only catches what has drifted before. The audit's own count check covers the
+two that matter most (claims and tests) and fails the run on a mismatch; this
+covers the rest.
+
+- README, report.
+---
+ HANDOFF_REPORT.md | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index ca1c1b6..158ac9f 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -998,7 +998,7 @@ autotuner, and it is bounded by the label noise in §5.6 anyway.
+ 
+ ## 11. Corrected paper claim
+ 
+-> On a 513-candidate ARM64 XNNPACK/KleidiAI pool with five repeated sessions per
++> On a 513-candidate ARM64 XNNPACK/KleidiAI pool with five back-to-back passes per
+ > > candidate, a Gaussian process on 68 analytical shape features predicts kernel
+ > latency to a **median relative error of 1.46%** and a **95th percentile of
+ > 9.1%**, with **98.8% of candidates within ±40%** and **110 of 113 inside ±40%
+@@ -1786,7 +1786,7 @@ band40 92% → 96.5%, Spearman 0.973 → 0.981. The 40% bar remains a lottery
+ 
+ ## 13.18 The reported metric moves 7.5pp from measurement alone
+ 
+-The five sessions allow a test the project could not previously run: hold the
++The five passes allow a test the project could not previously run: hold the
+ model **fixed** and vary only which session's label you score against. Any
+ movement is measurement noise, with no modelling change.
+ 
+@@ -2026,7 +2026,7 @@ for comparisons at all.
+ 
+ ### Other corrections in the same review
+ 
+-- The Wilson interval used n = splits x sessions. The five sessions of one split
++- The Wilson interval used n = splits x passes. The five passes of one split
+   share the same holdout and the same predictions, so the independent unit is the
+   split. n is now the number of splits.
+ - IQR columns were labelled as confidence intervals. They are labelled IQR.
+@@ -3797,7 +3797,8 @@ extrapolation to new shapes. §5.10 measures the latter and finds it far harder
+ ### 4. Counts were inconsistent (real, canonicalised)
+ 
+ The documents carried 178, 197 and 204 audited claims at various points and 123
+-or 124 tests. Canonical values now, from the actual run: **209 claims, 124 tests**.
++or 124 tests. Canonical values from the run at the time of that audit were 209
++claims and 124 tests; they have since grown to **222 claims and 144 tests**.
+ All documents updated.
+ 
+ ### 5. The CPU profile defaults to x86 (real, but it costs nothing)
+-- 
+2.39.5
+

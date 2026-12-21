@@ -1,0 +1,236 @@
+From 3e3a19c9e8d6d96ee42204f4261755d57e3159c8 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 20:52:21 +0000
+Subject: [PATCH] feat: reduce_factorial.py -- the four-timing mechanism test
+ as one command
+
+The next step is data collection, so the analysis is packaged rather than left as
+a procedure to re-derive.
+
+  python3 reduce_factorial.py --n1 4096 --t1c1 2.08 --t1c4 9.85 \
+                              --n2 16384 --t2c1 <us> --t2c4 <us>
+
+Computes Delta(N) = logT(N,C=4) - logT(N,C=1) at both sizes and returns:
+  |Delta(N2)-Delta(N1)| <= 0.15   -> SIZE-INDEPENDENT (binary indicator correct)
+  g = (Delta2-Delta1)/log(N2/N1)>0 -> EXPONENT SHIFT, g identified directly
+  otherwise                        -> NEITHER, do not fit a curve
+
+Tolerance is wide because two points per size is one dof: a mechanism test, not a
+parameter estimate.
+
+Verified against the one real pair: N=4096, C=1 at 2.08us and C=4 at 9.85us
+gives Delta=1.555, a 4.74x penalty, reproducing the 4.7x measured directly.
+
+Fixed two bugs of my own before committing: an unused variable, and an elif
+condition that was trivially true because it recomputed g and compared it to
+itself. Five tests cover the three verdicts, input validation, and the
+reproduction of the measured ratio.
+
+Caveat recorded in the report: the four timings must use the same repeat policy
+as the label set (median, not min-of-N). The environment file warns against
+merging them and a mixed set would make Delta incomparable with the six existing
+points.
+
+- reduce_factorial.py, tests/test_reduce_factorial.py (5 tests), report 13.39.
+---
+ HANDOFF_REPORT.md              | 34 +++++++++++++
+ reduce_factorial.py            | 89 ++++++++++++++++++++++++++++++++++
+ tests/test_reduce_factorial.py | 45 +++++++++++++++++
+ 3 files changed, 168 insertions(+)
+ create mode 100644 reduce_factorial.py
+ create mode 100644 tests/test_reduce_factorial.py
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index d958e4a..dd5b74d 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2974,6 +2974,40 @@ then g is identified with no degrees of freedom spent on an interaction term.
+ At least two of the four timings must break the N = 4096 constant for g to be
+ identifiable at all.
+ 
++## 13.39 The four-timing test, ready to run
++
++The next step is data collection, so the analysis is packaged as a single
++command rather than a procedure to re-derive.
++
++```
++python3 reduce_factorial.py --n1 4096 --t1c1 2.08 --t1c4 9.85 \
++                            --n2 16384 --t2c1 <us> --t2c4 <us>
++```
++
++It computes $$\Delta(N) = \log T(N, C{=}4) - \log T(N, C{=}1)$$ at both sizes and
++returns one of three verdicts:
++
++| condition | verdict | meaning |
++|---|---|---|
++| $$\lvert\Delta(N_2) - \Delta(N_1)\rvert \le 0.15$$ | **SIZE-INDEPENDENT** | a binary indicator is correct; the exponent-shift form is overfitting |
++| $$g = \frac{\Delta(N_2)-\Delta(N_1)}{\log(N_2/N_1)} > 0$$ | **EXPONENT SHIFT** | the penalty grows with size; `g` is identified with no interaction term |
++| otherwise | **NEITHER** | the penalty shrinks with size, which neither family predicts; do not fit a curve |
++
++The tolerance is deliberately wide because two points per size is one degree of
++freedom — this is a mechanism test, not a parameter estimate.
++
++Verified against the one real pair available: N=4096, C=1 at 2.08 µs and C=4 at
++9.85 µs gives Δ = 1.555, a **4.74×** penalty, reproducing the 4.7× measured
++directly. Five tests cover the three verdicts, input validation, and that
++reproduction.
++
++### What to be careful about
++
++The four timings must use the **same repeat policy** as the label set —
++`median` of repeats, not min-of-N. The environment file warns explicitly against
++merging the two, and a mixed set would make Δ incomparable with the six existing
++points.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/reduce_factorial.py b/reduce_factorial.py
+new file mode 100644
+index 0000000..d6a7cea
+--- /dev/null
++++ b/reduce_factorial.py
+@@ -0,0 +1,89 @@
++import _env  # noqa: F401
++"""Settle the reduce channel mechanism from four timings.
++
++The six existing reduce candidates cannot distinguish a size-independent channel
++penalty from one that grows with the reduction size, because along a fixed
++element count log N is constant and `[C>1]*log N` is collinear with `[C>1]`.
++
++This takes the four timings that break that collinearity and reports the answer.
++
++    python3 reduce_factorial.py --n1 4096 --t1c1 2.08 --t1c4 9.85 \
++                                --n2 16384 --t2c1 <us> --t2c4 <us>
++
++Times in microseconds. Use the same repeat policy as the rest of the label set
++(median of repeats), not min-of-N -- the two must not be mixed.
++
++Decision rule
++-------------
++    Delta(N) = log T(N, C=4) - log T(N, C=1)
++
++  * Delta(N2) ~= Delta(N1)
++        the penalty is a size-independent multiplier: a binary indicator model
++        is correct, and the exponent-shift form overfits.
++  * Delta(N2) - Delta(N1) ~= g * log(N2/N1)
++        the exponent-shift form holds, and g is identified directly with no
++        interaction term spent.
++  * anything else
++        neither family fits; report it and do not fit a curve.
++
++With two points per size the test has one degree of freedom, so the tolerance
++below is deliberately wide: it is a mechanism test, not a parameter estimate.
++"""
++import argparse
++import numpy as np
++
++
++TOL = 0.15   # log-space tolerance for "approximately equal"
++
++
++def analyse(n1, t1c1, t1c4, n2, t2c1, t2c4, tol=TOL):
++    for name, v in (('t1c1', t1c1), ('t1c4', t1c4), ('t2c1', t2c1), ('t2c4', t2c4)):
++        if v <= 0:
++            raise ValueError(f'{name} must be a positive time in microseconds')
++    if n2 <= n1:
++        raise ValueError('n2 must exceed n1 for the sizes to differ')
++
++    d1 = np.log(t1c4) - np.log(t1c1)
++    d2 = np.log(t2c4) - np.log(t2c1)
++    g_obs = (d2 - d1) / np.log(n2 / n1)
++
++    if abs(d2 - d1) <= tol:
++        verdict = 'SIZE-INDEPENDENT'
++        detail = ('the channel penalty is the same at both sizes, so a binary '
++                  'indicator model is correct and the exponent-shift form is '
++                  'overfitting the six points')
++    elif g_obs > 0:
++        verdict = 'EXPONENT SHIFT'
++        detail = (f'the penalty grows with size; g = {g_obs:.3f}, meaning the '
++                  f'channel factor scales as C^{g_obs:.2f} beyond the linear term')
++    else:
++        verdict = 'NEITHER'
++        detail = ('the penalty shrinks with size, which neither family predicts; '
++                  'do not fit a curve to four points')
++
++    return dict(delta_n1=d1, delta_n2=d2, g=g_obs,
++                penalty_ratio_n1=np.exp(d1), penalty_ratio_n2=np.exp(d2),
++                verdict=verdict, detail=detail)
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument('--n1', type=float, required=True)
++    ap.add_argument('--n2', type=float, required=True)
++    ap.add_argument('--t1c1', type=float, required=True, help='T(N1, C=1) in us')
++    ap.add_argument('--t1c4', type=float, required=True, help='T(N1, C=4) in us')
++    ap.add_argument('--t2c1', type=float, required=True, help='T(N2, C=1) in us')
++    ap.add_argument('--t2c4', type=float, required=True, help='T(N2, C=4) in us')
++    args = ap.parse_args()
++
++    r = analyse(args.n1, args.t1c1, args.t1c4, args.n2, args.t2c1, args.t2c4)
++    print(f'N1 = {args.n1:g}   N2 = {args.n2:g}\n')
++    print(f'  Delta(N1) = {r["delta_n1"]:+.3f}  -> C=4 is {r["penalty_ratio_n1"]:.2f}x C=1')
++    print(f'  Delta(N2) = {r["delta_n2"]:+.3f}  -> C=4 is {r["penalty_ratio_n2"]:.2f}x C=1')
++    print(f'  g         = {r["g"]:+.3f}\n')
++    print(f'VERDICT: {r["verdict"]}')
++    print(f'  {r["detail"]}')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tests/test_reduce_factorial.py b/tests/test_reduce_factorial.py
+new file mode 100644
+index 0000000..8afa1a7
+--- /dev/null
++++ b/tests/test_reduce_factorial.py
+@@ -0,0 +1,45 @@
++"""The four-timing mechanism test for the reduce channel penalty."""
++import sys
++import os
++
++sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
++
++import numpy as np
++import pytest
++
++import reduce_factorial as RF
++
++
++def test_constant_penalty_is_detected():
++    """Same ratio at both sizes -> size-independent."""
++    r = RF.analyse(4096, 2.0, 9.5, 16384, 8.0, 38.0)
++    assert r['verdict'] == 'SIZE-INDEPENDENT'
++    assert abs(r['penalty_ratio_n1'] - r['penalty_ratio_n2']) < 0.2
++
++
++def test_growing_penalty_recovers_g():
++    """Ratio 4x at N1 and 4*4^g at N2 -> g recovered."""
++    g = 0.5
++    t1c1, t1c4 = 2.0, 8.0                       # 4x at N1
++    ratio2 = 4.0 * (16384 / 4096) ** g          # grows with size
++    r = RF.analyse(4096, t1c1, t1c4, 16384, 8.0, 8.0 * ratio2)
++    assert r['verdict'] == 'EXPONENT SHIFT'
++    assert abs(r['g'] - g) < 1e-9
++
++
++def test_shrinking_penalty_is_neither():
++    r = RF.analyse(4096, 2.0, 8.0, 16384, 8.0, 9.0)
++    assert r['verdict'] == 'NEITHER'
++
++
++def test_rejects_bad_input():
++    with pytest.raises(ValueError):
++        RF.analyse(4096, 0.0, 8.0, 16384, 8.0, 32.0)
++    with pytest.raises(ValueError):
++        RF.analyse(16384, 2.0, 8.0, 4096, 8.0, 32.0)
++
++
++def test_the_one_real_pair_reproduces_the_measured_ratio():
++    """N=4096: C=1 is 2.08us, C=4 is 9.85us -- the measured 4.7x."""
++    r = RF.analyse(4096, 2.08, 9.85, 16384, 12.0, 120.0)
++    assert abs(r['penalty_ratio_n1'] - 4.74) < 0.05
+-- 
+2.39.5
+

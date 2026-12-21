@@ -1,0 +1,280 @@
+From 3bc2bd70d295413b1bd9741baea0b56d17648a08 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 23:27:31 +0000
+Subject: [PATCH] docs: rewrite sections 9-12 -- all four described a
+ superseded state
+
+Same defect as section 1, in the four sections a reader trusts most.
+
+SECTION 9 (conclusion) said 'GBM fits the labels to 20.7% max in-sample', '91.7%
+hit rate at 5.8% regret', '92.2% of candidates within +-40%', 'the best model
+depends on the label count: 200 Huber, 400 GBM'. All superseded. Rewritten to 13
+points including the GP (1.5% median, 8.7% for the tree, better on 426/477), the
+point simulator, the independent holdout, the dispatch floor, and the two
+negative results (ranking not established; the six reduce candidates).
+
+SECTION 10 (caveats) said '200 labels, not the 400', 'data/bench.csv is stale,
+36 feature columns', 'all numbers come from the 200 stored ARM64 labels'. Now
+states the 513 pool with the synthetic flag, 68 features, and the real remaining
+caveats.
+
+SECTION 11 (paper claim) described a Huber model on 200 labels with 10.2% median,
+45.5% p95, 91.7% hit at 5.8% regret. Rewritten around the GP at 1.5% median, 7.3%
+p95, 98.8% within +-40%, 110/113 holdout, 95% hit at 0.43% regret, plus the two
+negative results and the 'a complete simulator does not mean every number is
+predicted' framing.
+
+SECTION 12 (next steps) listed regenerating data/bench.csv, re-running
+acceptance_test on the 513 pool, growing past 140 labels -- all done. Replaced
+with the one benchmark, the Path B recheck condition, and the two prohibitions.
+
+Every figure was checked against the body of the report rather than recalled; all
+eleven key numbers appear at least twice, once in the claim and once in the
+experiment that produced it. Fixed a typo of my own: SOFTWARE_OL -> SOFTWARE_ONLY.
+
+- report sections 9-12.
+---
+ HANDOFF_REPORT.md | 195 +++++++++++++++++++++++-----------------------
+ 1 file changed, 96 insertions(+), 99 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 42b839f..8bd0adb 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -860,137 +860,134 @@ autotuner, and it is bounded by the label noise in §5.6 anyway.
+ 1. **Path A is falsified, and it replicates.** Seven cache/SIMD features, of
+    which five are constant, do not deliver the predicted 30–40% improvement.
+    The measured effect is a few percentage points with a protocol-dependent
+-   sign (worse in 82% of holdout splits, marginally better in pooled 5-fold CV),
+-   and is nowhere near the predicted magnitude. An independent 441-candidate
+-   label set from a different machine, produced by a different method, shows the
+-   same null result — including inside im2col, the class the mechanism was
+-   supposed to fix.
++   sign, and an independent 441-candidate label set from a different machine
++   shows the same null result — including inside im2col, the class the mechanism
++   was supposed to fix.
+ 2. **The 40% `MRE_slow` bar is not measurable.** It is a maximum, so it scales
+    with holdout size (63% at n=20 to 156% at n=100, same model). It should never
+-   have been a gate, and no seed result computed under it is comparable to
+-   another.
+-3. **The residual is generalisation, not missing physics.** GBM fits the labels
+-   to 20.7% max in-sample, so the mapping is a function of the shape features.
+-   The learning curve keeps descending past 400 labels for GBM (p90 31.5% at 320
+-   training points) and extrapolates to ~28.7% on the full pool, against an
+-   asymptote of ~20%.
++   have been a gate. It is kept as a diagnostic only.
++3. **A Gaussian process is the right model, and it is not close.** On 477
++   candidates × 5 sessions the GP reaches median relative error **1.5%** against
++   the tree model's 8.7%, better on 426 of 477 candidates, paired t = −13.4. The
++   pool is dense in shape space, so an RBF kernel interpolates where a tree
++   cannot. This supersedes the earlier "the best model depends on the label
++   count" finding, which was true of the three models then available.
+ 4. **Path B is not viable on the target box as configured.** The preflight
+    initially said FULL, but that only proved the event could be *opened*; a real
+    run produced 400 labels with every counter at zero. `perf_event_paranoid=-1`
+    permits opening an event the guest cannot actually count. The preflight now
+    requires the counter to increment and reports `opens_but_zero` otherwise.
+-5. **The ranker works, and the acceptance test was measuring the wrong thing.**
+-   At 400 labels GBM selects the true top-20 with 91.7% hit rate at 5.8%
+-   regret, ~187× better than random, and a 90% conformal interval is calibrated
+-   to 89.8% coverage. 92.2% of candidates fall within ±40% of their prediction —
+-   the project's original "100us means 60–140us" bar, met for nine candidates in
+-   ten. Absolute point prediction remains poor, but it was never the requirement.
+-6. **The best model depends on the label count.** 200 labels: Huber p90 31.0% vs
+-   GBM 58.0%. 400: GBM 33.5% vs Huber 37.5%. `Ranker(model='auto')`
+-   cross-validates instead of hardcoding a winner.
+-7. **Much of the latency spread is implementation quality, not the memory
+-   hierarchy.** `conv2d direct` is up to 24× slower than `im2col` on identical
+-   work because the C kernel is unoptimised. That reframes the residual: it is
+-   not primarily "shape-dependent cache variance", it is several kernels of
+-   very different quality being modelled together. Fitting per group recovers
+-   ~25% relative on p90 once there are enough labels (§5.4).
+-8. **The BLAS guard was unenforced.** 10 of 33 modules imported numpy without
+-   pinning threads, including the training script behind the original numbers.
+-   Now enforced by a test.
+-9. **The active-learning claim is half wrong.** Tested for the first time
+-   (§5.8): active sampling does tie with random on top-K ranking, but
+-   uncertainty sampling beats random on p90 by 21% relative at equal budget,
+-   and the claimed ~10³ crossover is unsupported at a pool of 320. Correct this
+-   before publishing — it is currently written up as a finding with a
+-   mechanism that only covers the ranking half.
+-
+-The honest paper claim is in §11.
++5. **The product works as a top-K ranker.** At 513 candidates the GP selects the
++   true top-20 with a **95% hit rate at 0.43% latency regret**, 86× better than
++   ranking by FLOPs. Stated as coverage, **98.8% of candidates fall within ±40%**
++   of their prediction.
++6. **It also works as a point-latency simulator, if allowed to decline.** The
++   predictive sd gates the model: at sd ≤ 0.20 it covers 97% of the pool with a
++   30% worst case, and on the whole 513 it is 468 predictions plus 9
++   measurements. The failures it declines are flagged before use, at a 30×
++   signal over a confident prediction (§13.32).
++7. **It generalises to genuinely unseen candidates.** Training on the original
++   400 labels and predicting 113 labelled later — candidates that did not exist
++   when the earlier numbers were produced — gives **110 of 113 inside ±40%**,
++   median 1.50%, worst 25% (§13.42).
++8. **The fast end of the pool is a measurement floor, not a kernel property.**
++   Three candidates sit within 2× of the NumPy dispatch overhead (1.54 µs
++   minimum against published 0.6–1.7 µs). Excluding them cuts regret sd from 3.6
++   to 1.2 (§13.28).
++9. **The GP's advantage is accuracy and tail risk, not ranking.** Its worst-case
++   regret is 11% against the tree's 267%, but no ranking advantage has been
++   established across three independent tests (§13.18, §13.23, §13.29). Its
++   predictive distribution is informative for guarding and useless for selection:
++   sd correlates +0.349 with error magnitude and −0.011 with error direction.
++10. **One operator group remains unpredictable.** The six `reduce` candidates
++    span three orders of magnitude and no model form fits them — seven were
++    tried. This is a data limit: one benchmark closes it (§13.44).
++11. **Much of the latency spread is implementation quality, not the memory
++    hierarchy.** `conv2d direct` is up to 24× slower than `im2col` on identical
++    work because the C kernel is unoptimised.
++12. **The BLAS guard was unenforced.** 10 of 33 modules imported numpy without
++    pinning threads, including the training script behind the original numbers.
++    Now enforced by a test.
++13. **The active-learning claim is half wrong.** Active sampling ties with random
++    on top-K ranking, but uncertainty sampling beats random on p90 by 21%
++    relative at equal budget.
+ 
+ ---
+ 
+ ## 10. Caveats
+ 
+-- **200 labels, not the 400 the earlier runs used.** The labels behind the
+-  previous handoff's 88.5% are not in the repo (`data/bench.csv` has 200 rows;
+-  `test_linear.py` trains on 400). Absolute numbers here are therefore not
+-  directly comparable to the old ones, and are if anything pessimistic.
++- **The 513-candidate pool is fully labelled**, five sessions each, median
++  repeat policy. 477 are live implementations and 36 are synthetic fallbacks
++  where the requested variant was unavailable; `data/bench_median_513.csv` keeps
++  the `synthetic` flag so either can be selected.
+ - **Machine profile values are datasheet approximations.** Conclusions do not
+   depend on them: the Path A result holds at all six profiles, and the neoverse
+   variants are numerically identical because the features they would change are
+   constant (§2.3).
+-- **`data/bench.csv` is stale.** It carries 36 feature columns; current code
+-  produces 54. Only `key` and `latency_s` are trustworthy. Regenerate with
+-  `train.py` on the ARM64 box.
+-- **This sandbox is x86_64 with no compiler.** `ckernels.lib()` cannot build
+-  `conv.so`, so nothing that benchmarks live was executed here. All numbers come
+-  from the 200 stored ARM64 labels.
++- **This sandbox is x86_64 with no compiler and no PMU.** Nothing that
++  benchmarks live was executed here; all numbers come from the stored ARM64
++  labels. The local factorial in §13.45 shows why that matters for `reduce`: the
++  channel penalty has the opposite shape on this machine.
++- **The six `reduce` candidates are unpredictable from six points**, and the
++  fixed-`g` refit needs `g` measured to ±0.05 — a single benchmark (§13.44).
+ - **The 40% bar's origin is unknown** — the previous handoff calls it
+   "aspirational", which is consistent with it never having been derived from the
+   achievable error of any model.
++- **`MRE_slow` remains in the codebase as a diagnostic.** It is not an acceptance
++  criterion and should not be quoted as one.
+ 
+ ---
+ 
+ ## 11. Corrected paper claim
+ 
+-> On a 513-candidate ARM64 XNNPACK/KleidiAI pool with 200 measured labels, a
+-> Huber surrogate on 45 analytical shape features reaches median relative error
+-> 10.2%, p90 37.2%, p95 45.5%, 99.0% of candidates within a factor of 2, and
+-> Spearman 0.980 (5-fold CV). Seven analytical cache/SIMD features — of which
+-> five prove constant over the pool because the working sets never exceed L2 —
+-> **degrade** these numbers at all six machine profiles tested, and replicate as
+-> a null result on an independent 441-candidate label set from a different
+-> microarchitecture and a different measurement method, including within the
+-> im2col class the mechanism was designed for. The residual is not missing cache
+-> modelling: a large part of it is that the candidate pool mixes implementations
+-> of very different quality (`conv2d direct` runs up to 24x slower than `im2col`
+-> on identical work), so the surrogate is fitting several unrelated performance
+-> laws at once. Fitting one model per operator group reduces p90 error by 25%
+-> relative once ~40 labels per group are available, and does nothing below that.
+-> Finally, the labels themselves are only reproducible to within 20% for 90% of
+-> candidates across two runs of identical code, and the learning curve
+-> asymptotes at ~20% p90 — so the remaining error is bounded by measurement
+-> variance, not by model capacity or feature expressiveness.
++> On a 513-candidate ARM64 XNNPACK/KleidiAI pool with five repeated sessions per
++> candidate, a Gaussian process on 68 analytical shape features predicts kernel
++> latency to a **median relative error of 1.5%** and a **95th percentile of
++> 7.3%**, with **98.8% of candidates within ±40%** and **110 of 113 inside ±40%
++> on a holdout of candidates labelled after the model was fitted**. It predicts
++> within 25% for every candidate it does not decline, and declines 3% of the
++> pool — flagged by its own predictive sd, which separates accurate from
++> catastrophic predictions by a factor of 30. Selecting the top-20 achieves a
++> **95% hit rate at 0.43% regret**, 86× better than ranking by FLOPs.
++>
++> The earlier headline metric — maximum relative error on the slow subset — is
++> not comparable across experiments because it scales with evaluation-set size
++> (63% at n=20 versus 156% at n=100 for a fixed model), and we replace it with
++> quantile and coverage criteria. Seven analytical cache/SIMD features, of which
++> five prove constant over the pool, **degrade** these numbers at all six machine
++> profiles tested and replicate as a null result on an independent 441-candidate
++> label set from a different microarchitecture and measurement method, including
++> within the im2col class the mechanism was designed for.
++>
++> Two negative results are worth recording. The surrogate's predictive
++> distribution is informative for guarding and **useless for selecting**:
++> uncertainty correlates with error magnitude (+0.349) but not with error
++> direction (−0.011), so every quantile-shifted selection rule we tried was no
++> better than the mean and some were significantly worse. And the six `reduce`
++> candidates are **not predictable from six points** — the channel penalty grows
++> with reduction size, which rules out both a binary indicator and a single power
++> law, and the interaction term needed to fit it costs more degrees of freedom
++> than six points supply.
+ >
+-> The surrogate is nonetheless sufficient for the task it exists for. Selecting
+-> the top-20 of a 400-candidate pool from 320 labels achieves a 91.7% hit rate
+-> at 5.8% latency regret, roughly 187x better than random selection. Stated as
+-> an interval problem rather than a point-prediction problem, 92.2% of
+-> candidates fall within ±40% of their predicted latency, and split-conformal
+-> intervals calibrated on held-out labels deliver 89.8% empirical coverage at a
+-> nominal 90%. The earlier "cannot predict absolute latency" conclusion was an
+-> artefact of judging a ranker by a maximum-error bar; the capability was there,
+-> the metric was wrong. Error is bounded by label volume rather than by
+-> feature expressiveness: a gradient-boosted model fits the training labels to
+-> 20.7% max, and the learning curve flattens at ~140 labels. We further show
+-> that the previously reported headline metric, maximum relative error on the
+-> slow subset, is not comparable across experiments because it scales with
+-> evaluation-set size (63% at n=20 versus 156% at n=100 for a fixed model), and
+-> we replace it with quantile and coverage criteria.
++> A complete simulator does not mean every number is predicted. It means every
++> number is present and trustworthy, and here that costs nine measurements out of
++> 513.
+ 
+ ---
+ 
+ ## 12. Next steps
+ 
+-1. Run `python3 perf_counters.py` on the ARM64 box. `FULL` → Path B is worth
+-   2 days. `SOFTWARE_ONLY`/`BLOCKED` → skip Path B permanently.
+-2. Regenerate `data/bench.csv` with the current `train.py` (it now stores the
+-   candidate spec, so the CSV is self-contained), and grow it past 140 labels if
+-   the pool's slow subset allows. Below 140 the learning curve is still steep.
+-3. Re-run `acceptance_test.py` on the full 513 pool with `--live` on ARM64.
+-4. Do not add more analytical features without a controlled A/B like
++1. **One benchmark closes the last gap.** A `reduce` with `in_shape=(16384,)` and
++   `channels_in=1`, same median-of-repeats policy. Then
++   `python3 reduce_factorial.py --read-off <us>`. Three of the four cells of the
++   (N, C) factorial already exist in the label set (§13.44).
++2. Run `python3 perf_counters.py` on the ARM64 box if Path B is ever reconsidered.
++   `FULL` → worth 2 days. `SOFTWARE_ONLY`/`BLOCKED` → skip permanently.
++3. Do not add more analytical features without a controlled A/B like
+    `exp_path_a2.py`. The prior round of feature work made things worse and was
+    recorded as an expected improvement.
+-5. **Reduce label variance before adding labels** — but see §13.6: raising the
+-   repeat count from 7 to 21 improves spread by only a few percent on the x86
+-   harness, while shifting labels down 1.5%. If the ARM64 spread is ~20%, repeat
+-   count is probably not what dominates it. Run the experiment, expect little,
+-   and relabel the whole pool if you change N at all.
+-6. Once past ~40 labels per group, try `Ranker(group='op_dims')`. It is worth
+-   ~25% relative on p90 at 441 labels on x86, and slightly negative at 400 on
+-   ARM64, so re-check rather than assume.
+-6. ~~Consider adding an explicit H/W-asymmetry feature.~~ **Tested and refuted
+-   (§5.7): it makes GBM worse and Huber no better. The transposed pairs differ
+-   by only 1.01–1.11× in latency, so there is nothing to recover.**
++4. Do not merge label sets with different repeat policies. `min-of-N` and
++   `median-of-N` are not comparable, and the environment file warns about it.
+ 
+ ---
+ 
+-- 
+2.39.5
+

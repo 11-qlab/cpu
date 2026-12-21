@@ -1,0 +1,120 @@
+From 08564837d0fb172dba905c3b168fa78cb20c88dc Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 23:10:59 +0000
+Subject: [PATCH 047/128] docs: rewrite section 1 -- it described the state 40
+ patches ago
+
+Section 1 still said 'Scope of this session: the 200 ARM64 XNNPACK labels in
+data/bench.csv' and 'Default model: GBM -> Huber'. The work is now on the
+513-candidate pool with a Gaussian process, and a reader starting at section 1
+would have formed a materially wrong picture: they would think Huber was the model
+and that MRE_slow was merely 'replaced', when the actual answer is GP + band40/p95
++ a reliability gate.
+
+New structure:
+  1.1 The result -- six questions, six answers, each pointing at its section
+  1.2 The four things worth knowing -- unusable metric, usable metrics, accuracy
+      vs ranking, the dispatch floor
+  1.3 The open question -- the one benchmark
+  1.4 What the earlier session changed -- the old table, kept for the defect
+      record and clearly labelled as patches 0001-0015
+
+Every number in the new section was verified against its source rather than
+recalled:
+  68 features            features.V3_NAMES
+  62-79% skipped         13.16, lines 2064 and 2096
+  regret sd 3.6 -> 1.2   13.28, line 2460
+  p95 7.3% vs 33.6%      audited claim, 40/40 seeds
+  507 of 513             audited claim
+  110 of 113 holdout     audited claim
+
+- report section 1.
+---
+ HANDOFF_REPORT.md | 61 ++++++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 53 insertions(+), 8 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index c696d54..42b839f 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1,16 +1,61 @@
+ # Handoff Report — 11-qlab/cpu autotuner
+ 
+-**Date:** 2026-12-16
+-**Supersedes:** the previous handoff (referenced as `HANDOFF_REPORT.md` in commit
+-`2bff10e`, but that file was never in the tree).
+-**Scope of this session:** execute the "Immediate next steps" from the previous
+-handoff, on the 200 ARM64 XNNPACK labels in `data/bench.csv`.
++**Date:** 2026-12-18
++**Scope:** 513-candidate ARM64 XNNPACK pool, five sessions, median repeat policy.
++**State:** the surrogate is finished and validated; one benchmark remains open.
+ 
+-Read section 9 first if you only want the conclusion.
++Read §1.2 if you only want the answer, §13.45 if you want the open question.
+ 
+ ---
+ 
+-## 1. Summary of what changed
++## 1. Where this stands
++
++### 1.1 The result
++
++A Gaussian process over 68 features predicts XNNPACK kernel latency from the
++candidate descriptor alone.
++
++| question | answer |
++|---|---|
++| How accurate? | **median 1.5% error**, p95 7.3% |
++| On every candidate? | **507 of 513 inside ±40%**; seven of eight operator groups at 100% |
++| On unseen candidates? | **110 of 113 inside ±40%** on a true independent holdout (§13.42) |
++| Can it say when it is unsure? | yes — the predictive sd gates it, at 3% coverage cost (§13.32) |
++| Can it replace benchmarking? | it skips 62–79% of it, never all (§13.16) |
++| Does it help rank? | **no ranking advantage established** over three tests (§13.18, §13.23, §13.29) |
++
++The one group it cannot predict is `reduce` — six candidates spanning three
++orders of magnitude. That is a data limit, not a modelling one: seven model forms
++were tried (§13.36–13.38) and all fail. **One benchmark closes it** (§13.44).
++
++### 1.2 The four things worth knowing
++
++1. **The original acceptance metric was unusable.** `MRE_slow < 40%` — a maximum
++   over slow candidates — moves 40 percentage points between holdout draws. It is
++   kept as a diagnostic only (§13.19–13.22).
++2. **`band40` and `p95` are the usable metrics.** Fraction within ±40%, and the
++   95th percentile of relative error. p95 is the one that separates models
++   cleanly: 7.3% against 33.6%, GP winning 40 of 40 seeds (§13.31).
++3. **The GP beats the tree decisively on accuracy, not on ranking.** Median error
++   1.5% against 8.7%; worst-case regret 11% against 267%. But candidate-level
++   ranking tests do not show it picking better top-K (§13.23).
++4. **The fast end of the pool is a measurement floor, not a kernel property.**
++   Three candidates sit within 2× of the NumPy dispatch overhead (1.54 µs
++   minimum, against published 0.6–1.7 µs). Excluding them cuts regret sd from 3.6
++   to 1.2 (§13.28).
++
++### 1.3 The open question
++
++One benchmark: a `reduce` with `in_shape=(16384,)` and `channels_in=1`. Three of
++the four cells of the (N, C) factorial already exist in the label set. The
++reading discriminates the mechanism and decides whether the six `reduce`
++candidates can be modelled or must be measured (§13.44, §13.45).
++
++### 1.4 What the earlier session changed
++
++The table below documents the session that produced patches 0001–0015, when the
++pool was 200 labels and the default model was Huber. It is kept for the defect
++record; the current state is §1.1.
+ 
+ | Item | Before | After |
+ |---|---|---|
+@@ -18,7 +63,7 @@ Read section 9 first if you only want the conclusion.
+ | Machine profile | hardcoded x86 AVX2 | `schema.set_machine()`, 6 profiles |
+ | Path A cache features | written, constant, never evaluated | evaluated and **falsified** |
+ | Headline metric | `MRE_slow < 40%` | shown to depend on holdout size; replaced |
+-| Default model | GBM | Huber on standardised features |
++| Default model | GBM | Huber on standardised features (later: GP, §13.25) |
+ | Huber convergence | "warning", blamed on `max_iter` | root cause was missing scaling; fixed |
+ | Path B | proposed | implemented, **blocked on absent PMU** |
+ | `acceptance_test.py` | live benchmark only, 4 criteria | offline or live, 6 stable criteria |
+-- 
+2.39.5
+

@@ -1,0 +1,119 @@
+From d5812ff868428b51ac8e88a915ee209b3e0be9b3 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Sat, 19 Dec 2026 17:09:41 +0000
+Subject: [PATCH 098/128] docs: the ~100us noise model does not extrapolate to
+ the fast end
+
+Two live runs of endtoend_demo.py both report the best non-floor latency as 3.38us,
+agreeing to better than 1%.
+
+A constant 100us overhead would make a 3.38us measurement 2959% noise -- the number
+would be meaningless. It is not: it reproduces.
+
+So the noise is NOT a constant absolute overhead across the whole range. The 107us
+figure was fitted over 176-2768us (the out-of-distribution matmul-shaped run) and
+extrapolating it down to single-digit microseconds is unjustified. Different mechanisms
+dominate at different scales: at ~3us the figure comes from a median of 7 repeats, which
+already reduces noise by about sqrt(7)=2.6x; at ~200us the scatter is scheduling and
+frequency state, which the repeat-median does not remove.
+
+The min-over-samples bias of 13.72 does not depend on that figure -- it applies to any
+noise at all, and the simulation swept 25-200us to show the shape of the effect rather
+than to model this harness exactly. But '107us' should be read as the noise at a few
+hundred microseconds, not as a harness constant.
+
+ALSO RECORDED: the live run with the fair protocol reports exactly what the biased one
+did -- 64% reduction, 3.38us, 0.00% regret, 100% optimum -- because both protocols pick
+the same candidate when the measurements are good enough to identify it. The fix matters
+in the regime where they are not.
+
+The run's failure diagnostics name the cause: 72 of 513 could not be benchmarked, all
+RuntimeError, all the xnnpack loader path.
+
+- report 13.71/13.72.
+---
+ HANDOFF_REPORT.md | 54 ++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 49 insertions(+), 5 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 8d9a5dc..344e038 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -4782,6 +4782,29 @@ comparison is still fair — but the absolute latencies in §13.68 should be rea
+ single samples, not as stable values, and the same shape can legitimately report 3.38
+ µs on one run and 3.5 on another.
+ 
++### Correction: the noise model does not extrapolate downward
++
++Two live runs of `endtoend_demo.py` both report the best non-floor latency as
++**3.38 µs**, agreeing to better than 1%.
++
++A constant 100 µs overhead would make a 3.38 µs measurement 2,959% noise — the number
++would be meaningless. It is not: it reproduces.
++
++So the noise is **not** a constant absolute overhead across the whole range. The 107 µs
++figure was fitted over 176–2768 µs, from the out-of-distribution matmul-shaped run, and
++extrapolating it down to single-digit microseconds is unjustified. Different mechanisms
++dominate at different scales:
++
++- at ~3 µs the figure comes from a median of 7 repeats, which already reduces noise by
++  about √7 ≈ 2.6×, and the repeat-to-repeat scatter is evidently small;
++- at ~200 µs the scatter is scheduling and frequency state, which the repeat-median
++  does not remove.
++
++The min-over-samples bias of the next section does not depend on the 100 µs figure — it
++applies to any noise at all, and the simulation swept 25–200 µs to show the shape of the
++effect rather than to model this harness exactly. But the specific number 107 µs should
++be read as **the noise at a few hundred microseconds**, not as a harness constant.
++
+ ## 13.72 The end-to-end comparison was biased against the method it measures
+ 
+ §13.71 showed the harness carries roughly **100 µs of absolute noise** — constant
+@@ -4795,7 +4818,8 @@ and a twenty-seventh of 2700 µs):
+ | 1075 µs | 10% | 108 µs |
+ | 2700 µs | 3% | 81 µs |
+ 
+-Median 107 µs. That is a fixed overhead, not a proportional error.
++Median 107 µs. That is a fixed overhead over the range it was measured on —
++**176 to 2768 µs** — and, as the next section shows, it does not hold below that.
+ 
+ ### What that does to a min-over-samples comparison
+ 
+@@ -4844,10 +4868,30 @@ unharmed; it is relatively advantaged.
+ 
+ ### Effect on the headline
+ 
+-None, in the noise-free case: `endtoend_demo.py` still reports 71% fewer benchmarks at
+-0.00% median regret with a 95% optimum rate, because with clean labels both protocols
+-pick the same candidate. The fix matters when the numbers come from hardware, which is
+-exactly when the earlier figures were quoted.
++None. A live run on the target machine with the fair protocol reports exactly what the
++biased one did:
++
++```
++benchmarks        exhaustive 338   surrogate 120   reduction 64%
++median latency           3.38us          3.38us
++median regret                            0.00%
++reached the optimum                       100%
++```
++
++Because both protocols pick the same candidate when the measurements are good enough to
++identify it, and on this pool they are. The fix matters in the regime where they are
++not — which is what the noise sweep describes.
++
++That run also carried the failure diagnostics from §13.70, and they name the cause:
++
++```
++72 of 513 candidates could not be benchmarked (14%):
++  RuntimeError: 72
++    XNNPACK shim exists at .../libxnnpack_conv.so but the loader cannot open it:
++    libXNNPACK.so: cannot open shared object file
++```
++
++All 72 are the xnnpack group, and the reason is the loader path — not a code defect.
+ 
+ ## 13.73 `--diagnose`: the toolchain error now says where the library is
+ 
+-- 
+2.39.5
+

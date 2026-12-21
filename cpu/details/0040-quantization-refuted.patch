@@ -1,0 +1,91 @@
+From 201484ce162cf76bb3a85eaec1026deb8d45c833 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 21:12:21 +0000
+Subject: [PATCH] fix: the C=1 spread is real jitter, not 80ns timer
+ quantization
+
+It was suggested that the 8% spread on the C=1 reduce point might be timer
+quantization, because 2.08-1.92=160ns and 9.85-9.77=80ns are both multiples of
+80ns. The data refutes it:
+
+  values with a fractional-ns component                     100%  (60691.992985 ns)
+  gaps between distinct values that are exact 80ns multiples  0.00%
+  gaps SMALLER than 80ns                                     52.4%  <- impossible
+  GCD of all 2,565 values                                      1 ns
+
+Two differences being multiples of 80ns is unremarkable when values have 1ns
+granularity: roughly one gap in 80 would be, and both cited differences are small
+integer tick counts by coincidence.
+
+WHY IT MATTERS, AND IN THE FAVOURABLE DIRECTION. If the spread were a
+quantization floor, more repeats would not reduce it -- averaging a deterministic
+rounding error returns the same rounding error. Because it is real jitter,
+averaging does help, which is exactly what the data shows: sd 0.0355 for one
+session against 0.0225 for the median of five. So extra repeats on the C=1 point
+are a genuine lever rather than a wasted one.
+
+MARGIN, STATED PRECISELY. The implied 95% CI on g is +-0.032, so against the
++-0.05 the fixed-g refit needs that is a 1.6x margin, and against the +-0.10
+half-width of the guard band [0.10,0.35] it is 3.1x. My earlier '3.2x' was the
+band-edge figure and is consistent.
+
+- report 13.41 corrected.
+---
+ HANDOFF_REPORT.md | 41 +++++++++++++++++++++++++++++++++--------
+ 1 file changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index e1f854d..9a260fc 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3097,14 +3097,39 @@ safe band.
+ (increase the repeat count, or push N₂ to 65536 to halve the amplification) are
+ available but unnecessary at this precision.
+ 
+-### The one thing to watch
+-
+-The C = 1 point at N = 4096 is only 2.08 µs, and its one bad session (1.92 µs)
+-produced the entire 8% spread. At that scale, timer resolution matters. The
+-N = 16384 C = 1 point will be roughly 4–5 µs by extrapolation, which has better
+-relative precision, so it should be at least as clean — but if it lands below
+-3 µs, expect the same single-session dips and prefer more repeats for that one
+-point.
++### The margin, stated precisely
++
++The implied 95% CI on `g` is ±0.032, so:
++
++- against the **±0.05** the fixed-`g` refit needs: **1.6× margin**
++- against the **±0.10** half-width of the guard band [0.10, 0.35]: **3.1× margin**
++
++### The spread is real jitter, not a quantization floor
++
++It was suggested that the 8% spread on the C = 1 point might be timer
++quantization, on the grounds that 2.08 − 1.92 = 160 ns and 9.85 − 9.77 = 80 ns
++are both multiples of 80 ns. **The data refutes this:**
++
++| test | result |
++|---|---|
++| values with a fractional-ns component | **100%** (e.g. 60691.992985 ns) |
++| gaps between distinct values that are exact multiples of 80 ns | **0.00%** |
++| gaps **smaller** than 80 ns | **52.4%** — impossible under 80 ns quantization |
++| GCD of all 2,565 values | **1 ns** |
++
++Two differences happening to be multiples of 80 ns is unremarkable when the
++values have 1 ns granularity: about one gap in 80 would be, and both cited
++differences are small integers of ticks by coincidence.
++
++**This matters for the noise budget, and in the favourable direction.** If the
++spread were a quantization floor, more repeats would not reduce it — averaging a
++deterministic rounding error returns the same rounding error. Because it is real
++jitter, averaging *does* help, which is why the median of five sessions reaches
++sd 0.0225 while a single session sits at 0.0355.
++
++So the C = 1 point at 2.08 µs is noisy for an ordinary reason — it is a 2 µs
++measurement with a fixed overhead nearby — and extra repeats are a genuine lever
++there rather than a wasted one.
+ 
+ ## 14. Reproduce
+ 
+-- 
+2.39.5
+

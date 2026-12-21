@@ -1,0 +1,105 @@
+From bd3e48201d637d7ccee83264d1d41299d3aa3e04 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 20:46:27 +0000
+Subject: [PATCH] research: equal validation strength flips the reduce model
+ ranking
+
+13.37 compared model forms by LOO and found the 4-param bilinear best at 30.5%.
+That comparison was unfair: dropping 4 params to 3 doubles residual dof, which
+matters disproportionately on n=6. Re-run with every model at the same strength:
+
+  model                 LOO(train 5)   3-fold(train 4)   2-fold(train 3)
+  exponent shift (3p)         56.6%            61.5%            51.9%
+  cliff (3p)                  73.2%            74.8%            56.6%
+  log-linear (3p)             73.2%            74.8%            56.6%
+  bilinear (4p)               30.5%            46.0%            52.1%
+
+The bilinear's advantage COLLAPSES as training data shrinks -- 30.5 -> 46.0 ->
+52.1 -- confirming it was interpolation. The exponent-shift model barely moves:
+56.6 -> 61.5 -> 51.9.
+
+So the honest ranking is the opposite of the LOO one: the exponent-shift model is
+the best 3-param form and the most stable, giving ~52-62% median error. At three
+training points every model converges to 52-57%, which is the floor six points
+support. None is usable; 40% would be needed.
+
+THE FACTORIAL DESIGN, CORRECTED. 13.37 proposed a 2x2 in (C, spatial shape) 'at
+one size'. A review caught the error: along fixed N, log N is constant, so
+[C>1]*logN and a flat [C>1] cliff are collinear at that single size and four
+timings cannot separate them. The correct design is a 2x2 in (N, C):
+  N=4096 C=1, N=4096 C=4, N=16384 C=1, N=16384 C=4
+Then delta(N) = logT(N,C=4)-logT(N,C=1) measures the penalty at each size, and
+g is identified directly if delta(16384)-delta(4096) = g*log(4).
+
+- report 13.38.
+---
+ HANDOFF_REPORT.md | 53 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 53 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 5e99dd6..d958e4a 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2921,6 +2921,59 @@ is now understood — a size-dependent channel penalty — but understanding it
+ not identify its parameters. Predict the other 507 (all inside ±40%) and measure
+ these six.
+ 
++## 13.38 Equal validation strength: the 3-parameter model is the stable one
++
++§13.37 compared model forms by leave-one-out and found the 4-parameter bilinear
++best at 30.5%. A review pointed out the comparison was unfair: dropping from 4
++parameters to 3 doubles the residual degrees of freedom, which matters
++disproportionately on n = 6. Re-run with every model at the same validation
++strength:
++
++| model | LOO (train 5) | 3-fold (train 4) | 2-fold (train 3) |
++|---|---|---|---|
++| **exponent shift (3p)** | 56.6% | **61.5%** | **51.9%** |
++| cliff (3p) | 73.2% | 74.8% | 56.6% |
++| log-linear (3p) | 73.2% | 74.8% | 56.6% |
++| bilinear (4p) | **30.5%** | 46.0% | 52.1% |
++
++The bilinear's apparent advantage **collapses as training data shrinks** —
++30.5% → 46.0% → 52.1% — which confirms it was measuring interpolation. The
++exponent-shift model barely moves: 56.6% → 61.5% → 51.9%.
++
++So the honest ranking is the opposite of the LOO one:
++
++- **The exponent-shift model is the best 3-parameter form and the most stable.**
++  It is the right model for this group on structural grounds, and it gives about
++  52–62% median error.
++- The bilinear's 30.5% is an artefact of having five points for four parameters.
++- At three training points every model converges to 52–57%, which is the floor
++  the data supports.
++
++None of these is usable — 40% would be needed — and the 2-fold column is the most
++honest estimate of what six points can deliver.
++
++### The factorial design, corrected
++
++§13.37 proposed a 2×2 in (C, spatial shape) and described it as "at one size".
++That was wrong, and a review caught it: **along a fixed N, log N is constant, so
++`[C>1]·log N` and a flat `[C>1]` cliff are collinear at that single size** and
++the four timings cannot separate them.
++
++The correct design is a 2×2 in **(N, C)**:
++
++| | C = 1 | C = 4 |
++|---|---|---|
++| N = 4096 | measure | measure |
++| N = 16384 | measure | measure |
++
++Then Δ(N) = log T(N, C=4) − log T(N, C=1) measures the channel penalty at each
++size directly. If Δ(16384) ≈ Δ(4096) the penalty is size-independent and the
++six-point gain was a layout confound; if Δ(16384) − Δ(4096) ≈ g·log(16384/4096),
++then g is identified with no degrees of freedom spent on an interaction term.
++
++At least two of the four timings must break the N = 4096 constant for g to be
++identifiable at all.
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+

@@ -1,0 +1,48 @@
+From 6d07fcea9c57270138ff4846455226f793d87b16 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 00:29:17 +0000
+Subject: [PATCH 051/128] docs: mark the AgentPerfBench claim as not
+ reproducible from this package
+
+Checked every file named in HANDOFF_REPORT.md and NEGATIVE_RESULTS.md against the
+tree. 44 named, 41 present. Of the three apparent gaps, two were citations without
+the data/ prefix and one (bench_counters_SYNTHETIC.csv) was the fabricated counter
+CSV deliberately removed by patch 0007.
+
+One real gap: NEGATIVE_RESULTS.md cites 'AgentPerfBench, 148k Nsight Compute
+profiles' with specific numbers (p90 43.8% -> 34.7%) but neither the script nor the
+parquet is in the tree. The sandbox working directory is wiped between sessions and
+only the report and code were carried forward.
+
+Annotated rather than deleted: the finding is the only measurement of the counter
+hypothesis on real data, so it is worth keeping, but the two numbers are now marked
+as reported rather than verified, with a note on what re-running needs.
+
+- NEGATIVE_RESULTS.md section 3.
+---
+ NEGATIVE_RESULTS.md | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+index 6951f35..d9bc390 100644
+--- a/NEGATIVE_RESULTS.md
++++ b/NEGATIVE_RESULTS.md
+@@ -72,6 +72,15 @@ A proxy test on real GPU counter data (AgentPerfBench, 148k Nsight Compute
+ profiles) found the counter improves the tail (p90 43.8% → 34.7%) and does nothing
+ for the median or the ranking.
+ 
++> **Not reproducible from this package.** The script (`exp_counters_gpu.py`) and
++> the 148k-row parquet were in the working tree during the session that ran this
++> and are not included here: the sandbox working directory is wiped between
++> sessions and only the report and code were carried forward. The finding is
++> recorded because it is the only measurement of the counter hypothesis on real
++> data, but treat the two numbers as reported rather than verified. Re-running
++> needs the AgentPerfBench profile set downloaded again; the experiment is about
++> 20 lines once the parquet is present.
++
+ ## 4. Surrogate families that lose
+ 
+ 320 training labels, 15 paired splits against the incumbent (GBM on log latency).
+-- 
+2.39.5
+

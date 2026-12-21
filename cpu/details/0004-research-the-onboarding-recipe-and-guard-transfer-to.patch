@@ -1,0 +1,190 @@
+From a2b0c6a67376cfc7e1e84da1fbaac629f80a190c Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Wed, 16 Dec 2026 18:10:22 +0000
+Subject: [PATCH 004/128] research: the onboarding recipe and guard transfer to
+ quantum hardware
+
+The five-label shift that fixed a new CPU backend also fixes a new physics
+regime, and the guard flags the regime before anything is run:
+
+  OOD regime, no labels       p50  88.1%   rho 0.730
+               5 labels       p50  37.9%   rho 0.720
+              15 labels       p50  25.7%   rho 0.726
+
+It does not reach in-distribution accuracy (2.7%) because the residual is
+RANKING error -- rho stays at 0.73 before and after, and a level shift cannot
+reorder anything. Same separation as CPU: the shift repairs level, nothing
+repairs ranking.
+
+Distribution guard in standardised circuit-feature space:
+  val              0.0% flagged
+  test_temporal    0.0% flagged
+  test_ood_physics 100.0% flagged (median distance 0.88 vs threshold 0.03)
+
+The regime shares a circuit family with training and is still caught, because
+the guard measures feature-space novelty rather than family identity.
+
+- verify_claims.py: 113 checks; tests 92 passed.
+---
+ HANDOFF_REPORT.md     | 12 +++++++++
+ exp_quantum.py        | 58 +++++++++++++++++++++++++++++++++++++++++++
+ tests/test_quantum.py | 23 +++++++++++++++++
+ verify_claims.py      | 13 ++++++++++
+ 4 files changed, 106 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 3891a19..d92e60a 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1518,6 +1518,18 @@ median sd of 0.0065 on a 0.03–1.0 scale, because averaging 1024 shots removes
+ the noise that minimum-of-seven timing cannot. The floors are properties of the
+ measurement protocol, not of the modelling problem.
+ 
++**The onboarding recipe transfers too.** The same five-label shift that fixed a
++new CPU backend fixes a new physics regime: p50 falls from 88.1% to 37.9% at five
++labels and 25.7% at fifteen. It does not reach in-distribution accuracy (2.7%)
++because the residual is *ranking* error (rho 0.73), which a level shift cannot
++repair — exactly the separation seen on CPU.
++
++**And the guard fires before anything is run.** A nearest-neighbour test in
++standardised circuit-feature space flags 0% of the val and temporal splits and
++100% of the physics-regime split (median distance 0.88 against a threshold of
++0.03). The regime shares a family with training and is still caught, because the
++guard measures feature-space novelty rather than family identity.
++
+ **A bug worth recording.** The first conformal run gave 70.8% coverage at a
+ nominal 90%, which looked like a real failure of the method under temporal
+ shift. It was in-sample calibration scores: a boosted model fits its own
+diff --git a/exp_quantum.py b/exp_quantum.py
+index 1592d47..fe2f463 100644
+--- a/exp_quantum.py
++++ b/exp_quantum.py
+@@ -161,6 +161,54 @@ def conformal(m, nominal=(0.8, 0.9)):
+     return pd.DataFrame(rows)
+ 
+ 
++def calibrate_ood(m, ks=(5, 10, 15), seeds=20):
++    """Can the five-label shift recover a new physics regime, as it did for a
++    new CPU backend? And does a distribution guard flag the regime first?
++
++    The two are complementary: the guard says 'do not trust this yet', the
++    shift says 'here is the one number you need to make it usable'.
++    """
++    from sklearn.neighbors import NearestNeighbors
++    fams = sorted(m.family.unique())
++    tr, ood = m[m.split == 'train'], m[m.split == 'test_ood_physics']
++    mod = _model().fit(build(tr, fams), _logy(tr))
++    p0 = np.exp(mod.predict(build(ood, fams)))
++    t = ood.mean_abs_z_err.to_numpy(float)
++
++    rows = [dict(calib=0, p50=float(np.median(np.abs(p0 - t) / t)) * 100,
++                 rho=float(spearmanr(p0, t).statistic))]
++    for k in ks:
++        P, R = [], []
++        for s in range(seeds):
++            idx = np.random.default_rng(s).permutation(len(ood))
++            cal, rest = idx[:k], idx[k:]
++            if len(rest) < 3:
++                continue
++            shift = np.median(np.log(t[cal]) - np.log(p0[cal]))
++            p = p0[rest] * np.exp(shift)
++            P.append(np.median(np.abs(p - t[rest]) / t[rest]) * 100)
++            R.append(spearmanr(p, t[rest]).statistic)
++        rows.append(dict(calib=k, p50=float(np.mean(P)), rho=float(np.mean(R))))
++
++    # guard: nearest-neighbour distance in standardised feature space
++    Xtr = build(tr, fams)
++    mu = Xtr.mean(0)
++    sd = np.where(Xtr.std(0) == 0, 1.0, Xtr.std(0))
++    Xs = (Xtr - mu) / sd
++    nn = NearestNeighbors(n_neighbors=2).fit(Xs)
++    d, _ = nn.kneighbors(Xs)
++    thr = float(np.percentile(d[:, 1], 95))
++    guard = {}
++    for name in ('val', 'test_temporal', 'test_ood_physics'):
++        df = m[m.split == name]
++        if not len(df):
++            continue
++        do, _ = nn.kneighbors((build(df, fams) - mu) / sd, n_neighbors=1)
++        guard[name] = dict(flagged=float(np.mean(do[:, 0] > thr)) * 100,
++                           median_dist=float(np.median(do[:, 0])))
++    return pd.DataFrame(rows), guard, thr
++
++
+ if __name__ == '__main__':
+     m = load()
+     print(f'{len(m)} circuits on ibm_kingston, target mean_abs_z_err '
+@@ -194,5 +242,15 @@ if __name__ == '__main__':
+         print(f'  nominal {r.nominal:.0f}%  coverage {r.coverage:5.1f}%  '
+               f'median width {r.width:4.0f}%')
+ 
++    cal, guard, thr = calibrate_ood(m)
++    print('\nNew physics regime: shift calibration (the CPU onboarding recipe)')
++    for _, r in cal.iterrows():
++        print(f'  {int(r.calib):2d} labels   p50 {r.p50:6.1f}%   rho {r.rho:.3f}')
++    print('\nDistribution guard (nearest-neighbour distance, threshold '
++          f'{thr:.2f})')
++    for k, v in guard.items():
++        print(f'  {k:18s} flagged {v["flagged"]:5.1f}%   '
++              f'median dist {v["median_dist"]:5.2f}')
++
+     tk.to_csv('results_quantum_topk.csv', index=False)
+     print('\n[saved] results_quantum_topk.csv')
+diff --git a/tests/test_quantum.py b/tests/test_quantum.py
+index 470170d..7c13e2c 100644
+--- a/tests/test_quantum.py
++++ b/tests/test_quantum.py
+@@ -67,3 +67,26 @@ def test_conformal_needs_out_of_fold_scores(data):
+     for _, r in c.iterrows():
+         assert r.coverage > r.nominal - 10, (
+             'coverage far below nominal suggests in-sample calibration scores')
++
++
++def test_onboarding_recipe_transfers_to_a_new_regime(data):
++    """The CPU five-label shift also fixes a new physics regime."""
++    cal, guard, thr = Q.calibrate_ood(data, ks=(5,), seeds=8)
++    zero = cal[cal.calib == 0].p50.iloc[0]
++    five = cal[cal.calib == 5].p50.iloc[0]
++    assert five < zero / 1.5, 'the shift should substantially reduce error'
++    assert five > 5, 'but not to in-distribution levels: ranking is broken'
++
++
++def test_shift_does_not_repair_ranking(data):
++    cal, _, _ = Q.calibrate_ood(data, ks=(10,), seeds=8)
++    zero = cal[cal.calib == 0].rho.iloc[0]
++    after = cal[cal.calib == 10].rho.iloc[0]
++    assert abs(after - zero) < 0.05, 'a constant shift cannot reorder anything'
++
++
++def test_guard_separates_regimes(data):
++    _, guard, _ = Q.calibrate_ood(data, ks=(5,), seeds=4)
++    assert guard['test_ood_physics']['flagged'] == 100.0
++    assert guard['val']['flagged'] == 0.0
++    assert guard['test_temporal']['flagged'] == 0.0
+diff --git a/verify_claims.py b/verify_claims.py
+index 01a05b6..4ae1180 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -592,6 +592,19 @@ def main():
+     qc = Q.conformal(qm, nominal=(0.9,)).iloc[0]
+     claim('§13.14 quantum conformal 90% coverage', qc.coverage, 93.8, 6.0)
+ 
++    qcal, qguard, qthr = Q.calibrate_ood(qm)
++    claim('§13.14 OOD p50 with 5 labels',
++          float(qcal[qcal.calib == 5].p50.iloc[0]), 37.9, 6.0)
++    claim('§13.14 OOD p50 with 15 labels',
++          float(qcal[qcal.calib == 15].p50.iloc[0]), 25.7, 5.0)
++    claim('§13.14 shift does not repair ranking',
++          float(abs(qcal[qcal.calib == 15].rho.iloc[0] - qcal[qcal.calib == 0].rho.iloc[0]) < 0.05),
++          1, 0)
++    claim('§13.14 guard flags the OOD regime',
++          qguard['test_ood_physics']['flagged'], 100.0, 0.0)
++    claim('§13.14 guard flags nothing in-distribution',
++          qguard['val']['flagged'] + qguard['test_temporal']['flagged'], 0.0, 0.0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

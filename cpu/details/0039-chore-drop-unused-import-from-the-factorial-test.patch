@@ -1,0 +1,24 @@
+From 67b0d45af35b02fcc53bff0697b616577e1cecb9 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 20:52:25 +0000
+Subject: [PATCH 039/128] chore: drop unused import from the factorial test
+
+---
+ tests/test_reduce_factorial.py | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/tests/test_reduce_factorial.py b/tests/test_reduce_factorial.py
+index 8afa1a7..08beab0 100644
+--- a/tests/test_reduce_factorial.py
++++ b/tests/test_reduce_factorial.py
+@@ -4,7 +4,6 @@ import os
+ 
+ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+ 
+-import numpy as np
+ import pytest
+ 
+ import reduce_factorial as RF
+-- 
+2.39.5
+

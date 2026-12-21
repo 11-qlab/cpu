@@ -1,0 +1,113 @@
+From 45496d810ea1402eacb5f360edbe51c19f1ca4d0 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 15:24:50 +0000
+Subject: [PATCH 025/128] research: the floor explains the GP band40 gap but
+ yields no ranking advantage
+
+Follow-up to 13.25 and 13.28. The GP's ranking advantage was unresolved -- it
+appeared under one split generator and not another. The floor finding suggested
+the three dispatch-dominated candidates were the cause. Tested on the
+floor-excluded pool.
+
+BAND40 GAP DISAPPEARS:
+  pool              GBM band40  GP band40   McNemar
+  all 477               98.11%     98.95%   p=0.22
+  floor-excluded 474    99.16%     99.16%   p=0.48, 1 vs 1
+Both converge on 99.16%. The three floor candidates accounted for the entire gap
+-- GBM was worse on exactly those.
+
+REGRET STAYS NON-SIGNIFICANT, BUT VARIANCE CHANGES:
+  generator            GBM regret  GP regret  GBM sd   GP sd
+  rng.permutation           1.75%      1.03%   47.55    2.00
+  train_test_split          2.05%      0.84%    2.31    1.73
+Paired over 30 splits: mean +9.20pp, sd 45.83, t=1.08, p=0.28. The mean is
+inflated by one or two catastrophic GBM splits.
+
+Three-fold honest reading:
+  accuracy   GP decisively better (median 1.5% vs 8.7%, p=1.6e-56)
+  ranking    still not established; the floor explained band40, not regret
+  stability  GP far better -- GBM regret sd 47.55 vs 2.00 under one generator.
+             A model that occasionally picks a catastrophically wrong shortlist
+             is a risk even when its mean is fine. That is an argument for the
+             GP on risk grounds, independent of significance.
+
+- report 13.25 follow-up, NEGATIVE_RESULTS.md section 5 updated.
+---
+ HANDOFF_REPORT.md   | 38 ++++++++++++++++++++++++++++++++++++++
+ NEGATIVE_RESULTS.md | 11 +++++++++++
+ 2 files changed, 49 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index be5fc59..d1558c2 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2314,6 +2314,44 @@ information that separates 3 µs from 4 µs.
+ - **Why v3 worked** and nothing else did: it added the one feature about overhead
+   rather than work.
+ 
++### Follow-up: does the floor explain the GP ranking ambiguity?
++
++§13.25 left the GP's ranking advantage unresolved — it appeared under one split
++generator and not another. The floor finding suggested a cause: the ambiguity
++might come from the three dispatch-dominated candidates. Tested by re-running the
++comparison on the floor-excluded pool.
++
++**Band40 difference disappears entirely.**
++
++| pool | GBM band40 | GP band40 | McNemar |
++|---|---|---|---|
++| all 477 | 98.11% | 98.95% | p = 0.22 |
++| floor-excluded 474 | **99.16%** | **99.16%** | p = 0.48, 1 vs 1 |
++
++Both models converge on 99.16%. The three floor candidates were responsible for
++the entire band40 gap — GBM was worse on exactly those.
++
++**The regret difference stays non-significant, but the variance story changes.**
++
++| generator | GBM regret | GP regret | GBM sd | GP sd |
++|---|---|---|---|---|
++| `rng.permutation` | 1.75% | 1.03% | **47.55** | 2.00 |
++| `train_test_split` | 2.05% | 0.84% | 2.31 | 1.73 |
++
++Paired over 30 splits: mean improvement 9.20pp but **sd 45.83**, paired t = 1.08,
++p = 0.28. Not significant — the mean is inflated by one or two catastrophic GBM
++splits.
++
++So the honest reading is three-fold:
++
++- **Accuracy: GP wins decisively** (median error 1.5% against 8.7%, p = 1.6e-56).
++- **Ranking: still not established.** The floor explained the band40 gap, not a
++  regret advantage.
++- **Stability: GP is far better**, and this is the operationally useful part. A
++  GBM whose regret sd is 47.55 occasionally picks a shortlist that is catastrophically
++  wrong; the GP's sd of 2.00 does not. That is an argument for the GP on risk
++  grounds even though the mean difference is not significant.
++
+ ### The actionable direction
+ 
+ To improve the dispatch decision, the feature vector needs **overhead terms**:
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+index d2b87d3..d9e780d 100644
+--- a/NEGATIVE_RESULTS.md
++++ b/NEGATIVE_RESULTS.md
+@@ -117,6 +117,17 @@ the same underlying effect under different partition families.
+ **Recorded as unresolved rather than decided either way.** The candidate-level
+ McNemar test on band40 (p = 0.22) does not support a ranking claim.
+ 
++The dispatch-floor finding (§13.28) suggested the ambiguity came from the three
++floor candidates. Excluding them: band40 becomes **identical** for both models
++(99.16% against 99.16%, McNemar p = 0.48, 1 vs 1), and the regret difference
++remains non-significant (mean +9.20pp, sd 45.83, paired t = 1.08, p = 0.28).
++
++So the floor explained the band40 gap but produced no ranking advantage. What it
++did reveal is a **stability** difference: GBM's regret sd is 47.55 under one
++generator against the GP's 2.00. A model that occasionally picks a catastrophically
++wrong shortlist is a risk even when its mean is fine, which is an argument for the
++GP that does not depend on a significance test.
++
+ ## 6. The acceptance metric was the wrong quantity
+ 
+ MRE_slow — max relative error over candidates slower than 20 µs — was the bar for
+-- 
+2.39.5
+

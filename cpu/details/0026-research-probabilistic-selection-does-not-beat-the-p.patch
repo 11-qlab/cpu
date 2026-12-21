@@ -1,0 +1,140 @@
+From 65c1e00a614930b3e754765617867fd59eb6b88a Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 17:38:54 +0000
+Subject: [PATCH 026/128] research: probabilistic selection does not beat the
+ point estimate
+
+The GP returns a predictive distribution, so selecting on it rather than the mean
+is the obvious next idea. Tried three ways on the floor-excluded pool, 20 splits:
+
+  rule                       K=10 regret  K=10 sd   K=20 regret  K=20 sd
+  point (mean)                    1.17%     1.76         0.72%     0.89
+  P(in true top-K), sampled       1.28%     9.40         0.96%     4.43
+  mean + 1 sd                     1.36%     2.39         1.12%     1.87
+
+The point estimate wins on regret and on variance. The probability rule finds
+slightly more true top-20 members (92% vs 90%) but pays more regret for it.
+
+DIRECTION DOES NOT MATTER -- monotonic degradation either way:
+  mean (z=0)          1.17% / 0.72%
+  mean - 0.5sd        1.31% / 0.92%
+  mean - 1sd          2.99% / 2.02%
+  mean + 1sd          1.36% / 1.12%
+  mean + 2sd          1.60% / 1.20%
+Optimism is worse than pessimism, the opposite of the 'pick the fastest plausible'
+intuition.
+
+WHY: the predictive sd does vary enough to reorder -- 0.025 to 1.743 in log
+space, a 71x ratio, so the 68% interval width differs 31x across candidates. But
+the variation is not informative: it is largest where the model extrapolates, and
+those candidates are not systematically fast or slow. Any sd-weighted rule adds
+noise to the ordering rather than information.
+
+Conclusion: the mean is the right statistic for selection. Uncertainty is useful
+for reporting and for the distribution guard, not for choosing candidates.
+
+- report 13.29, NEGATIVE_RESULTS.md 8c.
+---
+ HANDOFF_REPORT.md   | 49 +++++++++++++++++++++++++++++++++++++++++++++
+ NEGATIVE_RESULTS.md | 25 +++++++++++++++++++++++
+ 2 files changed, 74 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index d1558c2..ca4e700 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2435,6 +2435,55 @@ A small, consistent improvement in ρ (+0.012 at 1.0 µs) and in band40, but not
+ enough to change what the model can do. The useful outcome of the overhead work is
+ not a better model — it is knowing which candidates should not be ranked at all.
+ 
++## 13.29 Probabilistic selection does not beat the point estimate
++
++The GP returns a predictive distribution, not just a mean. Since the product
++ranks candidates, a natural idea is to select using that distribution rather than
++the mean — pick the candidates most likely to be in the true top-K, or pick
++conservatively on a pessimistic quantile. All of it was tried on the
++floor-excluded pool, 20 splits, same GP.
++
++### Three selection rules
++
++| rule | K=10 regret | K=10 sd | K=20 regret | K=20 sd | K=20 hit |
++|---|---|---|---|---|---|
++| **point (mean)** | **1.17%** | **1.76** | **0.72%** | **0.89** | 90% |
++| P(in true top-K), sampled | 1.28% | 9.40 | 0.96% | 4.43 | 92% |
++| mean + 1 sd | 1.36% | 2.39 | 1.12% | 1.87 | 90% |
++
++The point estimate wins on regret and on variance. The probability rule finds
++slightly more true top-20 members (92% against 90%) but pays more regret doing
++it — it buys membership at the cost of occasionally selecting something very slow.
++
++### And the direction does not matter
++
++Shifting the selection score by any multiple of the predictive sd, in either
++direction:
++
++| rule | K=10 regret | K=20 regret |
++|---|---|---|
++| **mean (z = 0)** | **1.17%** | **0.72%** |
++| mean − 0.5 sd (optimistic) | 1.31% | 0.92% |
++| mean − 1 sd | 2.99% | 2.02% |
++| mean + 1 sd (conservative) | 1.36% | 1.12% |
++| mean + 2 sd | 1.60% | 1.20% |
++
++Monotonic degradation in both directions. Optimism is worse than pessimism, which
++is the opposite of what a "pick the fastest plausible" intuition predicts.
++
++### Why
++
++The predictive sd does vary enough to reorder — 0.025 to 1.743 in log space, a
++71× ratio, so the 68% interval width differs by 31× across candidates. The problem
++is that this variation is not *informative*: it is largest where the model is
++extrapolating, and those candidates are not systematically the fast or slow ones.
++So any rule that weights sd adds noise to the ordering rather than information.
++
++**Conclusion: for this problem the mean is the right statistic.** Uncertainty is
++useful for reporting ("this prediction is ±X%") and for the distribution guard,
++not for selection. That is a negative result for a natural idea, and it is worth
++recording because probabilistic ranking is the obvious next thing anyone would try.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+index d9e780d..fb8b87f 100644
+--- a/NEGATIVE_RESULTS.md
++++ b/NEGATIVE_RESULTS.md
+@@ -239,6 +239,31 @@ a property of the kernel. The operational fix is to exclude them: dropping the
+ three sub-3 µs candidates leaves median regret unchanged at 1.8% and cuts its
+ standard deviation 3× (3.6 → 1.2).
+ 
++## 8c. Probabilistic selection does not beat the point estimate
++
++The GP returns a distribution, so selecting on it rather than the mean is the
++obvious next idea. It was tried three ways on the floor-excluded pool, 20 splits,
++same GP:
++
++| rule | K=10 regret | K=20 regret |
++|---|---|---|
++| **point (mean)** | **1.17%** | **0.72%** |
++| P(in true top-K), sampled | 1.28% | 0.96% |
++| mean + 1 sd | 1.36% | 1.12% |
++| mean − 0.5 sd | 1.31% | 0.92% |
++| mean − 1 sd | 2.99% | 2.02% |
++
++Monotonic degradation in both directions, and the sampled-probability rule has a
++regret sd of 9.40 against the point rule's 1.76.
++
++The predictive sd does vary enough to reorder (0.025–1.743 in log space, a 71×
++ratio), but the variation is not informative — it is largest where the model
++extrapolates, and those candidates are not systematically fast or slow. So any
++sd-weighted rule adds noise to the ordering.
++
++**The mean is the right statistic for selection.** Uncertainty is useful for
++reporting and for the distribution guard, not for choosing candidates.
++
+ ## 9. What this leaves
+ 
+ The surrogate replaces the survey, not the measurement. At 160 labels plus a
+-- 
+2.39.5
+

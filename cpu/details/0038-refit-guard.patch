@@ -1,0 +1,225 @@
+From d6e8dfc3f115de4bf659ca783affecc25e0a1b16 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 21:04:02 +0000
+Subject: [PATCH] feat: guard the fixed-g refit against an out-of-band g
+
+A review proposed the cleanest fix: measure g from the four factorial timings,
+subtract the channel term, refit only (a,b) on the six points.
+
+  y' = log(T) - g[C>1]logN   then   y' = a + b logN
+
+It works. Spending no dof on g makes the six-point fit tractable:
+
+  3 params (g fitted on the fold)   median 56.6%   max 75.6%   2/6 under 40%
+  2 params (g fixed from outside)   median 31.4%   max 55.0%   4/6 under 40%
+
+BUT IT IS BRITTLE, and that is the important part:
+
+  g=0.00  median 74.9%        g=0.20  median  31.4%  <- optimum
+  g=0.25  median 41.3%        g=0.50  median 244.6%
+  g=0.75  median 1016%        g=1.00  median 3692%
+
+The optimum is a narrow window near 0.20. At g=0.5 the refit is EIGHT TIMES WORSE
+than not modelling the channel effect. So the four timings must deliver g to
+about +-0.05, which is a much tighter requirement than 'measure g and subtract
+it' implies.
+
+g estimated from the six points is 0.199 and the optimum is ~0.20, so the
+measurement will likely land in range -- but if it lands at 0.5 the plan fails,
+and nothing in advance would have shown it.
+
+THE GUARD: refit_2param refuses a g outside 0.10-0.35, with a message saying why
+and what to do instead. The tool reports REFUSED alongside the verdict rather
+than returning a confident wrong number. A hypothetical run giving g=0.539 is
+refused.
+
+Two bugs of mine caught on the way: pyflakes flagged that I had removed the numpy
+import from the test file when it was unused, then used np in the new tests; and
+an arbitrary 20.0 in-sample threshold was just under the actual 20.5%.
+
+- reduce_factorial.refit_2param + G_SAFE, tests 7 (121 total), report 13.40.
+---
+ HANDOFF_REPORT.md              | 49 ++++++++++++++++++++++++++++++++++
+ reduce_factorial.py            | 40 +++++++++++++++++++++++++++
+ tests/test_reduce_factorial.py | 36 +++++++++++++++++++++++++
+ 3 files changed, 125 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index dd5b74d..ff8ed3b 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3008,6 +3008,55 @@ The four timings must use the **same repeat policy** as the label set —
+ merging the two, and a mixed set would make Δ incomparable with the six existing
+ points.
+ 
++## 13.40 The fixed-g refit, and why it needs a guard
++
++A review proposed the cleanest possible fix: measure `g` from the four factorial
++timings, subtract the channel term, and refit only `(a, b)` on the six points.
++
++    y' = log(T) - g·[C>1]·log(N)     then     y' = a + b·log(N)
++
++Spending no degrees of freedom on `g` should make the six-point fit tractable.
++It does:
++
++| model | median LOO | max | under 40% |
++|---|---|---|---|
++| 3 params (`g` fitted on the fold) | 56.6% | 75.6% | 2/6 |
++| **2 params (`g` fixed from outside)** | **31.4%** | 55.0% | **4/6** |
++
++Median error drops below the 40% target. The identifiability argument was right.
++
++### But it is brittle to g, and that is the important part
++
++| assumed g | median LOO | max |
++|---|---|---|
++| 0.00 | 74.9% | 881% |
++| **0.20** | **31.4%** | 55% |
++| 0.25 | 41.3% | 94% |
++| 0.50 | **244.6%** | 854% |
++| 0.75 | 1016.1% | 4596% |
++| 1.00 | 3691.9% | 23025% |
++
++The optimum is a narrow window near g = 0.20. At g = 0.5 the refit is **eight
++times worse than not modelling the channel effect at all**.
++
++So the four timings must deliver `g` to about ±0.05. That is a much tighter
++requirement than "measure g and subtract it", and it is the thing to check before
++trusting the result.
++
++`g` estimated from the six points is 0.199 and the optimum is ~0.20, so the
++measurement will likely land in range. But if it lands at 0.5, the plan fails and
++nothing in advance would have shown it.
++
++### The guard
++
++`refit_2param` now refuses a `g` outside **0.10–0.35**, with a message saying why
++and what to do instead. The tool reports REFUSED alongside the verdict rather
++than returning a confident wrong number.
++
++Verified: a hypothetical run giving g = 0.539 is refused. Seven tests cover the
++three verdicts, input validation, the measured-ratio reproduction, the refusal,
++and the in-range refit.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/reduce_factorial.py b/reduce_factorial.py
+index d6a7cea..e3c65a3 100644
+--- a/reduce_factorial.py
++++ b/reduce_factorial.py
+@@ -35,6 +35,17 @@ import numpy as np
+ 
+ TOL = 0.15   # log-space tolerance for "approximately equal"
+ 
++# The 2-parameter refit (log T - g*[C>1]*log N = a + b*log N) is only safe when
++# g is measured accurately. Leave-one-out on the six existing points:
++#
++#     g = 0.00   median 74.9%        g = 0.20   median 31.4%   <- optimum
++#     g = 0.25   median 41.3%        g = 0.50   median 244.6%
++#     g = 0.75   median 1016%        g = 1.00   median 3692%
++#
++# A g outside this band is worse than not modelling the channel effect at all,
++# so the refit refuses rather than producing a confident wrong answer.
++G_SAFE = (0.10, 0.35)
++
+ 
+ def analyse(n1, t1c1, t1c4, n2, t2c1, t2c4, tol=TOL):
+     for name, v in (('t1c1', t1c1), ('t1c4', t1c4), ('t2c1', t2c1), ('t2c4', t2c4)):
+@@ -66,6 +77,28 @@ def analyse(n1, t1c1, t1c4, n2, t2c1, t2c4, tol=TOL):
+                 verdict=verdict, detail=detail)
+ 
+ 
++def refit_2param(cands, lat, g):
++    """Apply the fixed-g procedure: subtract g*[C>1]*logN, fit a + b*logN.
++
++    Returns (predicted_latency_us, g_used). Raises if g is outside G_SAFE,
++    because at those values the refit is worse than the plain GP.
++    """
++    if not (G_SAFE[0] <= g <= G_SAFE[1]):
++        raise ValueError(
++            f'g = {g:.3f} is outside the safe band {G_SAFE}. Leave-one-out on the '
++            f'six points gives 31% median error at g=0.20 but 245% at g=0.50, so '
++            f'the refit would be worse than not modelling the channel effect. '
++            f'Measure the six reduce candidates instead.')
++    lat = np.asarray(lat, float)
++    N = np.log([int(np.prod(c.in_shape)) if c.in_shape else 1 for c in cands]
++               * np.array([c.channels_in for c in cands], float))
++    c4 = np.array([1.0 if c.channels_in > 1 else 0.0 for c in cands])
++    yprime = np.log(lat) - g * c4 * N
++    A = np.column_stack([np.ones(len(N)), N])
++    coef, *_ = np.linalg.lstsq(A, yprime, rcond=None)
++    return np.exp(coef[0] + coef[1] * N + g * c4 * N), g
++
++
+ def main():
+     ap = argparse.ArgumentParser()
+     ap.add_argument('--n1', type=float, required=True)
+@@ -83,6 +116,13 @@ def main():
+     print(f'  g         = {r["g"]:+.3f}\n')
+     print(f'VERDICT: {r["verdict"]}')
+     print(f'  {r["detail"]}')
++    if r['verdict'] == 'EXPONENT SHIFT':
++        safe = G_SAFE[0] <= r['g'] <= G_SAFE[1]
++        print(f'\n2-parameter refit: {"SAFE" if safe else "REFUSED"} '
++              f'(safe band {G_SAFE[0]}-{G_SAFE[1]})')
++        if not safe:
++            print('  g is outside the band where the refit beats the plain GP;')
++            print('  measure the six reduce candidates instead.')
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/tests/test_reduce_factorial.py b/tests/test_reduce_factorial.py
+index 08beab0..a564f46 100644
+--- a/tests/test_reduce_factorial.py
++++ b/tests/test_reduce_factorial.py
+@@ -4,6 +4,7 @@ import os
+ 
+ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+ 
++import numpy as np
+ import pytest
+ 
+ import reduce_factorial as RF
+@@ -42,3 +43,38 @@ def test_the_one_real_pair_reproduces_the_measured_ratio():
+     """N=4096: C=1 is 2.08us, C=4 is 9.85us -- the measured 4.7x."""
+     r = RF.analyse(4096, 2.08, 9.85, 16384, 12.0, 120.0)
+     assert abs(r['penalty_ratio_n1'] - 4.74) < 0.05
++
++
++def test_refit_refuses_a_bad_g():
++    """A g outside the safe band must raise, not return a confident number.
++
++    LOO on the six points: 31% median at g=0.20, 245% at g=0.50, 3692% at g=1.0.
++    """
++    import schema
++    import simulate_full as SF
++    schema.set_machine('neoverse_v2')
++    cands, S = SF.load()
++    lat = np.median(S, axis=1)
++    red = [c for c in cands if c.op == 'reduce']
++    lat_red = np.array([lat[i] for i, c in enumerate(cands) if c.op == 'reduce'])
++
++    with pytest.raises(ValueError, match='outside the safe band'):
++        RF.refit_2param(red, lat_red, 0.50)
++    with pytest.raises(ValueError):
++        RF.refit_2param(red, lat_red, 0.0)
++
++
++def test_refit_in_range_reproduces_the_reduce_labels():
++    """At the optimum g the refit should be close on the six points."""
++    import schema
++    import simulate_full as SF
++    schema.set_machine('neoverse_v2')
++    cands, S = SF.load()
++    lat = np.median(S, axis=1)
++    red = [c for c in cands if c.op == 'reduce']
++    lat_red = np.array([lat[i] for i, c in enumerate(cands) if c.op == 'reduce'])
++
++    pred, g = RF.refit_2param(red, lat_red, 0.20)
++    err = np.abs(pred - lat_red) / lat_red * 100
++    assert g == 0.20
++    assert np.median(err) < 25.0     # in-sample 20.5%; the LOO figure is 31.4%
+-- 
+2.39.5
+

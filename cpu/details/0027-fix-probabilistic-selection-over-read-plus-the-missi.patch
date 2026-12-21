@@ -1,0 +1,301 @@
+From 3e447253c5f43c094788226ac8394e71e524fdaf Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 17:54:37 +0000
+Subject: [PATCH 027/128] fix: probabilistic selection over-read, plus the
+ missing objective-matched rule
+
+Review found the previous section over-read its own numbers and omitted the rule
+that actually follows from the objective.
+
+OVER-READ, WITHDRAWN. 'Monotonic degradation in both directions' was wrong. With
+paired Nadeau-Bengio intervals, 20 splits, K=20:
+
+  rule                     median   mean vs mean   N-B CI    verdict
+  mean                       0.72%             --       --   baseline
+  exp(mu + s2/2)             0.87%         +0.11pp    +-0.48   no difference
+  mean + 1sd                 1.12%         +0.69pp    +-2.05   no difference
+  mean + 2sd                 1.20%         +1.22pp    +-2.45   no difference
+  mean - 0.5sd               0.92%        +28.93pp  +-116.17   no difference
+  mean - 1sd                 2.02%        +30.35pp  +-115.72   no difference
+
+Even mean-1sd, which looked clearly worse at 2.99% vs 1.17% on K=10, is NOT
+significantly worse: its differences are heavy-tailed. The defensible claim is
+weaker: no tested rule beat the mean, and none is demonstrably worse.
+
+THE MISSING RULE. Regret sums latency, so the objective-matched rank is expected
+time exp(mu + sigma^2/2); the log-space mean is the median, not the mean. Tested:
+a wash (+0.11pp, +-0.48), because sigma is small where the model is confident
+(median 0.029 in log space, so sigma^2/2 ~ 0.0004).
+
+'THE SD ISN'T INFORMATIVE' WAS ASSERTED, NOT SHOWN. Measured, pooled over 10
+splits:
+  Spearman(sd, |log error|)   = +0.349  -> predicts error SIZE
+  Spearman(sd, signed error)  = -0.011  -> predicts nothing about DIRECTION
+The sd is informative for the guard (which needs size) and useless for selection
+(which needs direction). That is the precise version, and it explains why every
+z-shift produces +-116pp intervals.
+
+TWO SCORECARD ITEMS CHECKED:
+- the GP accuracy p-value uses n=474 per-candidate differences, after each
+  candidate's 25 out-of-fold predictions are averaged to one number. Unit of
+  independence is the candidate, not candidate x session x split. t=-13.4.
+- the stability comparison is now quantiles, not sd:
+    GBM  median 1.75%  p75 2.83%  p90 3.30%  max 266.67%
+    GP   median 1.03%  p75 1.62%  p90 2.60%  max  10.79%
+  Typical behaviour is similar; the worst case differs 25x. That is a tail-risk
+  argument, not a general variance argument.
+
+Also fixed: verify_claims.py referenced SL.at_floor without importing shortlist,
+which crashed the audit before it ran.
+
+- report 13.29 rewritten, NEGATIVE_RESULTS.md 8c rewritten, verify_claims.py 159.
+---
+ HANDOFF_REPORT.md   | 111 ++++++++++++++++++++++++++++----------------
+ NEGATIVE_RESULTS.md |  45 +++++++++---------
+ verify_claims.py    |  43 +++++++++++++++++
+ 3 files changed, 136 insertions(+), 63 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index ca4e700..361678e 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2435,54 +2435,83 @@ A small, consistent improvement in ρ (+0.012 at 1.0 µs) and in band40, but not
+ enough to change what the model can do. The useful outcome of the overhead work is
+ not a better model — it is knowing which candidates should not be ranked at all.
+ 
+-## 13.29 Probabilistic selection does not beat the point estimate
++## 13.29 Probabilistic selection: no rule beat the mean, and none is worse
+ 
+-The GP returns a predictive distribution, not just a mean. Since the product
+-ranks candidates, a natural idea is to select using that distribution rather than
+-the mean — pick the candidates most likely to be in the true top-K, or pick
+-conservatively on a pessimistic quantile. All of it was tried on the
+-floor-excluded pool, 20 splits, same GP.
++The GP returns a predictive distribution, so selecting on it rather than the mean
++is the obvious next idea. Tested on the floor-excluded pool with paired
++Nadeau-Bengio intervals, 20 splits, K=20.
+ 
+-### Three selection rules
++| rule | median regret | mean vs mean-rule | N-B 95% CI | verdict |
++|---|---|---|---|---|
++| **mean (baseline)** | **0.72%** | — | — | — |
++| expected time `exp(μ + σ²/2)` | 0.87% | +0.11pp | ±0.48 | no difference |
++| mean + 1σ | 1.12% | +0.69pp | ±2.05 | no difference |
++| mean + 2σ | 1.20% | +1.22pp | ±2.45 | no difference |
++| mean − 0.5σ | 0.92% | +28.93pp | ±116.17 | no difference |
++| mean − 1σ | 2.02% | +30.35pp | ±115.72 | no difference |
++| P(in true top-K), sampled | 0.96% | — | — | (sd 4.43 vs 0.89) |
++
++**Correction.** An earlier draft of this section said "monotonic degradation in
++both directions" and treated every deviation as clearly worse. That over-read the
++data. The median differences for the σ-weighted rules are 0.1–1.3pp, and under
++the N-B correction **none of them is significantly worse** — even `mean − 1σ`,
++whose median regret is 2.99% at K=10, has a mean paired difference of +30pp with
++an interval of ±116pp, because a few splits blow up.
++
++The defensible claim is the weaker one: **no tested rule beat the mean**, and
++none is demonstrably worse. The mean is the best point estimate available, not a
++proven optimum.
++
++### The objective-matched rule, which was missing
++
++Regret sums *latency*, so the objective-matched rank is expected time,
++`exp(μ + σ²/2)` — the log-space mean is the median prediction, not the mean. This
++rule was omitted from the first version and is the one that actually follows from
++the objective.
++
++It is a wash: +0.11pp against an N-B interval of ±0.48. The reason is that σ is
++small where the model is confident (median 0.029 in log space, so σ²/2 ≈ 0.0004),
++so expected time and the median coincide almost everywhere. The correction only
++matters for extrapolated candidates, and there are few.
++
++### Why the σ-weighted rules fail, measured rather than asserted
++
++An earlier draft asserted "the sd isn't informative". That was imprecise. Pooled
++over 10 splits:
++
++| relationship | Spearman |
++|---|---|
++| sd against \|log error\| | **+0.349** |
++| sd against signed log error | **−0.011** |
+ 
+-| rule | K=10 regret | K=10 sd | K=20 regret | K=20 sd | K=20 hit |
+-|---|---|---|---|---|---|
+-| **point (mean)** | **1.17%** | **1.76** | **0.72%** | **0.89** | 90% |
+-| P(in true top-K), sampled | 1.28% | 9.40 | 0.96% | 4.43 | 92% |
+-| mean + 1 sd | 1.36% | 2.39 | 1.12% | 1.87 | 90% |
++The sd *does* predict error **size** — which is exactly what the distribution
++guard needs, and it validates that use. It predicts nothing about error
++**direction**, which is what a selection rule would need. Shifting by z·σ
++therefore reorders candidates using a quantity that carries no information about
++which way the error goes, and the ±116pp intervals on those rules show how
++unstable the result is.
+ 
+-The point estimate wins on regret and on variance. The probability rule finds
+-slightly more true top-20 members (92% against 90%) but pays more regret doing
+-it — it buys membership at the cost of occasionally selecting something very slow.
++So: sd is informative for reporting and guarding, not for ranking. That is the
++precise version of the earlier overstatement.
+ 
+-### And the direction does not matter
++### Two scorecard items, checked
+ 
+-Shifting the selection score by any multiple of the predictive sd, in either
+-direction:
++**The GP accuracy p-value.** It is computed on n = 474 per-candidate differences,
++after each candidate's 25 out-of-fold predictions are averaged to one number. The
++unit of independence is the candidate, not candidate × session × split, so the
++p-value is not inflated by the repeats. Paired t = −13.4 on 474 units.
+ 
+-| rule | K=10 regret | K=20 regret |
+-|---|---|---|
+-| **mean (z = 0)** | **1.17%** | **0.72%** |
+-| mean − 0.5 sd (optimistic) | 1.31% | 0.92% |
+-| mean − 1 sd | 2.99% | 2.02% |
+-| mean + 1 sd (conservative) | 1.36% | 1.12% |
+-| mean + 2 sd | 1.60% | 1.20% |
+-
+-Monotonic degradation in both directions. Optimism is worse than pessimism, which
+-is the opposite of what a "pick the fastest plausible" intuition predicts.
+-
+-### Why
+-
+-The predictive sd does vary enough to reorder — 0.025 to 1.743 in log space, a
+-71× ratio, so the 68% interval width differs by 31× across candidates. The problem
+-is that this variation is not *informative*: it is largest where the model is
+-extrapolating, and those candidates are not systematically the fast or slow ones.
+-So any rule that weights sd adds noise to the ordering rather than information.
+-
+-**Conclusion: for this problem the mean is the right statistic.** Uncertainty is
+-useful for reporting ("this prediction is ±X%") and for the distribution guard,
+-not for selection. That is a negative result for a natural idea, and it is worth
+-recording because probabilistic ranking is the obvious next thing anyone would try.
++**The stability comparison.** "sd 2.0 against 47.6" is technically correct but the
++sd is dominated by a single split, so quantiles are the better summary:
++
++| model | median | p75 | p90 | max |
++|---|---|---|---|---|
++| GBM | 1.75% | 2.83% | 3.30% | **266.67%** |
++| GP | 1.03% | 1.62% | 2.60% | **10.79%** |
++
++Typical behaviour is similar — the medians differ by 0.7pp and the p90s by 0.7pp.
++What differs is the worst case: 267% against 11%. That is a tail-risk argument for
++the GP, not a general variance argument, and it is the honest way to state it.
+ 
+ ## 14. Reproduce
+ 
+diff --git a/NEGATIVE_RESULTS.md b/NEGATIVE_RESULTS.md
+index fb8b87f..6951f35 100644
+--- a/NEGATIVE_RESULTS.md
++++ b/NEGATIVE_RESULTS.md
+@@ -239,30 +239,31 @@ a property of the kernel. The operational fix is to exclude them: dropping the
+ three sub-3 µs candidates leaves median regret unchanged at 1.8% and cuts its
+ standard deviation 3× (3.6 → 1.2).
+ 
+-## 8c. Probabilistic selection does not beat the point estimate
++## 8c. Probabilistic selection: no rule beat the mean, none is worse
+ 
+ The GP returns a distribution, so selecting on it rather than the mean is the
+-obvious next idea. It was tried three ways on the floor-excluded pool, 20 splits,
+-same GP:
+-
+-| rule | K=10 regret | K=20 regret |
+-|---|---|---|
+-| **point (mean)** | **1.17%** | **0.72%** |
+-| P(in true top-K), sampled | 1.28% | 0.96% |
+-| mean + 1 sd | 1.36% | 1.12% |
+-| mean − 0.5 sd | 1.31% | 0.92% |
+-| mean − 1 sd | 2.99% | 2.02% |
+-
+-Monotonic degradation in both directions, and the sampled-probability rule has a
+-regret sd of 9.40 against the point rule's 1.76.
+-
+-The predictive sd does vary enough to reorder (0.025–1.743 in log space, a 71×
+-ratio), but the variation is not informative — it is largest where the model
+-extrapolates, and those candidates are not systematically fast or slow. So any
+-sd-weighted rule adds noise to the ordering.
+-
+-**The mean is the right statistic for selection.** Uncertainty is useful for
+-reporting and for the distribution guard, not for choosing candidates.
++obvious next idea. Tested with paired N-B intervals, 20 splits, K=20:
++
++| rule | median regret | mean vs mean | N-B CI | verdict |
++|---|---|---|---|---|
++| mean (baseline) | **0.72%** | — | — | — |
++| expected time `exp(μ+σ²/2)` | 0.87% | +0.11pp | ±0.48 | no difference |
++| mean + 1σ | 1.12% | +0.69pp | ±2.05 | no difference |
++| mean − 1σ | 2.02% | +30.35pp | ±115.72 | no difference |
++
++**No tested rule beat the mean, and none is demonstrably worse.** An earlier draft
++claimed "monotonic degradation in both directions"; under the N-B correction even
++the worst-looking rule is not significantly worse, because its differences are
++heavy-tailed.
++
++The σ-weighted rules fail for a measured reason: the predictive sd correlates
++**+0.349** with |log error| (it predicts error *size*, which is what the guard
++needs) but **−0.011** with signed error (it predicts nothing about *direction*,
++which is what a selection rule would need).
++
++The objective-matched rule `exp(μ + σ²/2)` was missing from the first version and
++is the one that follows from regret summing latency. It is a wash (+0.11pp, ±0.48)
++because σ is small where the model is confident.
+ 
+ ## 9. What this leaves
+ 
+diff --git a/verify_claims.py b/verify_claims.py
+index a669bff..6415342 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -740,6 +740,49 @@ def main():
+           float(_mc['p'] < 0.05 / 15), 1, 0)
+     claim('§13.23 McNemar p is small', float(_mc['p']), 0.0001, 0.002)
+ 
++    # ---- §13.29 probabilistic selection, corrected ---------------------
++    import shortlist as SL
++    import simulate_stable as SS2
++    from sklearn.gaussian_process import GaussianProcessRegressor as GPR
++    from sklearn.gaussian_process.kernels import RBF as _R, WhiteKernel as _W, ConstantKernel as _C
++    _kk = ~SL.at_floor(_cands, np.median(_S, axis=1))[0]
++    _Xk, _mk = SF.matrix(_cands, 'v3')[_kk], np.median(_S, axis=1)[_kk]
++    _out = {r: [] for r in ('mean', 'etime', 'minus1')}
++    _sds, _aes, _ses = [], [], []
++    for _sd_ in range(12):
++        _i = np.random.default_rng(_sd_).permutation(len(_Xk))
++        _tr, _te = _i[:320], _i[320:]
++        _g = make_pipeline(StandardScaler(), GPR(
++            kernel=_C(1.0) * _R(length_scale=10.0) + _W(1e-2),
++            normalize_y=True, alpha=1e-6, random_state=0)).fit(
++                _Xk[_tr], np.log(_mk[_tr]))
++        _mu, _sg = _g.predict(_Xk[_te], return_std=True)
++        _t = _mk[_te]
++        _ti = np.argsort(_t)[:20]
++        for _name, _sc in (('mean', _mu), ('etime', _mu + 0.5 * _sg ** 2),
++                           ('minus1', _mu - _sg)):
++            _pick = np.argsort(_sc)[:20]
++            _out[_name].append((_t[_pick].sum() - _t[_ti].sum()) / _t[_ti].sum() * 100)
++        _signed = np.log(_t) - _mu
++        _sds.append(_sg); _aes.append(np.abs(_signed)); _ses.append(_signed)
++
++    _base = np.array(_out['mean'])
++    _d_et = np.array(_out['etime']) - _base
++    _d_m1 = np.array(_out['minus1']) - _base
++    claim('§13.29 expected-time rule is a wash',
++          float(_d_et.mean()), 0.11, 0.8)
++    claim('§13.29 expected-time rule not significant',
++          float(abs(_d_et.mean()) < 1.96 * SS2.nb_se(_d_et, len(_d_et))), 1, 0)
++    claim('§13.29 even mean-1sd is not significantly worse',
++          float(abs(_d_m1.mean()) < 1.96 * SS2.nb_se(_d_m1, len(_d_m1))), 1, 0)
++    _sdall, _aeall, _seall = (np.concatenate(x) for x in (_sds, _aes, _ses))
++    claim('§13.29 sd predicts error size',
++          float(np.corrcoef(pd.Series(_sdall).rank(), pd.Series(_aeall).rank())[0, 1]),
++          0.349, 0.15)
++    claim('§13.29 sd does not predict error direction',
++          float(abs(np.corrcoef(pd.Series(_sdall).rank(), pd.Series(_seall).rank())[0, 1])),
++          0.011, 0.10)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

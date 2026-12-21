@@ -1,0 +1,45 @@
+From 5a34195a3644f03eb4f627dee9f30c7a418a5c2e Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Sat, 19 Dec 2026 19:39:25 +0000
+Subject: [PATCH 101/128] fix: the patch glob stopped matching at 0099
+
+The build guard failed with 'patch count 99 != commits 99 + 1' -- which is exactly what
+it is for. The cause:
+
+  cp "$WORK"/00*.patch ...
+
+'00*.patch' matches 0001 through 0099. Commit 100 wrote 0100-*.patch, which starts with
+'01' and was never copied. The series had been complete for 98 patches and silently went
+one short on the hundredth.
+
+Fixed to match any four-digit prefix: [0-9][0-9][0-9][0-9]-*.patch.
+
+The guard caught it because it compares the patch count against the commit count rather
+than trusting the copy commands -- the same assertion that caught the missing results
+files. Without it the package would have shipped 99 patches for 99 commits and looked
+correct.
+
+- build_package.sh.
+---
+ build_package.sh | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/build_package.sh b/build_package.sh
+index f192ccd..f4f03b1 100644
+--- a/build_package.sh
++++ b/build_package.sh
+@@ -40,7 +40,10 @@ rm -f "$STAGE/cpu"/results_*.csv
+ 
+ # --- patches ----------------------------------------------------------------
+ cp "$WORK/cpu/0001-handoff.patch" "$STAGE/" || die "0001-handoff.patch missing"
+-cp "$WORK"/00*.patch "$STAGE/" || die "patch series missing"
++# `00*.patch` stops matching at 0099 and silently drops 0100 onwards. Use a
++# pattern that matches any four-digit prefix -- this is how the series came up
++# one short after the hundredth commit.
++cp "$WORK"/[0-9][0-9][0-9][0-9]-*.patch "$STAGE/" || die "patch series missing"
+ 
+ # --- documents --------------------------------------------------------------
+ cp "$WORK/README_ZIP.md" "$STAGE/" || die "README_ZIP.md missing"
+-- 
+2.39.5
+

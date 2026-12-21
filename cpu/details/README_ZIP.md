@@ -1,526 +1,287 @@
 # What is in this zip
 
-`cpu-handoff-2026-12-16.zip` — work done on 11-qlab/cpu on 2026-12-16, executing
-the "Immediate next steps" from the previous handoff.
+`cpu-handoff-2026-12-16.zip` — work on `11-qlab/cpu`, the ARM64 XNNPACK
+autotuner. The surrogate is finished and validated, and the last open question
+was closed by measurement on the target machine.
+
+## Read this first
+
+`cpu/HANDOFF_REPORT.md`
+
+- **§1** — the result, in six questions
+- **§1.2** — the four things worth knowing
+- **§1.3** — the last question and how it resolved
+- **§13.48** — the completed factorial: mechanism settled, model refused
+
+## State in one table
+
+| question | answer |
+|---|---|
+| How accurate is the surrogate? | median **1.46%** error, p95 **9.1%** |
+| On every candidate? | **507 of 513** inside ±40%; seven of eight operator groups at 100% |
+| On candidates it never saw? | **110 of 113** inside ±40% on an independent holdout |
+| Can it say when it is unsure? | yes — predictive sd gates it, 3% coverage cost |
+| Does it replace benchmarking? | skips 62–79%, never all |
+| Does it help rank? | **no ranking advantage established** over three tests |
+
+One boundary: the six `reduce` candidates are measured rather than predicted. A
+completed four-cell factorial settled why — the channel penalty grows with
+reduction size, and no form identifiable from six points fits it (§13.48).
 
 ## Layout
 
 ```
-cpu/                     the repo at commit 6d93d9a (working tree, no .git)
-0001-handoff.patch       the same change as a git patch, applies onto 2bff10e
+cpu/                     the repo at HEAD (working tree, no .git) -- AUTHORITATIVE
+0001-handoff.patch       the first session's 29 commits, squashed as 4b397a1
+0002..0066-*.patch       the 65 commits since, in order
 results/                 every CSV and log produced by the runs cited in the report
+cpu-autotuner-paper.pdf  the main paper (17 pages)
+paper-negatives.pdf      the standalone negatives paper (8 pages)
 README_ZIP.md            this file
 ```
 
-## Read this first
+## Acceptance targets
 
-`cpu/HANDOFF_REPORT.md` — section 9 is the conclusion, section 11 is the
-corrected paper claim.
+`cpu/acceptance_gate.py` evaluates the eight engineering targets proposed in an
+external audit:
 
-## What changed in this version
-
-Thirty-five commits, each verified in a clean clone of the upstream repo:
-
-1. `fix: features.py import, machine profiles, metric validity; falsify Path A`
-2. `feat: Path B two-stage predictor, compiler-free harness, replication`
-3. `audit: verify_claims.py; correct overstated Path A claim`
-4. `fix: enforce BLAS pinning; add grouped Ranker; characterise the ceiling`
-5. `fix: build path for the XNNPACK shim; --skip-variant; record FULL perf preflight`
-6. `fix: perf preflight false positive; auto model selection; 400-label results`
-7. `analysis: learning curve does not flatten; label noise sets the floor`
-8. `fix: close housekeeping gaps (destructive clean, gcc-less tests, old pickles)`
-9. `analysis: H/W feature refuted; keep synthetic labels`
-10. `feat: top-K evaluation and conformal intervals; the acceptance goal is met`
-11. `verify: independent re-derivation and baseline comparison`
-12. `test the inherited active-learning claim: it is half wrong`
-13. `fix: record machine profile with the model; add train.py --from-csv`
-14. `feat: record and inspect model provenance`
-15. `feat: wsp.py -- weight-space programming for the surrogate`
-16. `feat: v3 feature set -- the first feature change that works, and why`
-17. `research: the remaining WSP techniques, both measured and both failing`
-18. `research: repeat-count bias vs variance, half-answering the last open question`
-19. `fix: remove a flaky audit claim`
-20. `feat: shortlist.py -- rank unseen workloads, with an extrapolation guard`
-21. `research: weight-space transfer across machines -- it does not work`
-22. `research: an operator class the model has never seen`
-23. `research: two repairs for the unseen-class failure, both fail`
-24. `feat: train.py --repeat, so the relabel experiment is runnable`
-25. `fix: train.py scoping bug; --feature-set; pthreadpool requirement`
-26. `fix: build script finds pthreadpool.h outside the XNNPACK include dir`
-27. `fix: rewrite build_xnnpack_shim.sh -- link the library file, find both headers`
-28. `fix: name the cause when the built shim cannot be loaded`
-29. `feat: a new backend costs five labels, not a relabelling run`
-30. `research: the calibration recipe generalises, and where it does not`
-31. `research: the framework applied to quantum hardware kernels`
-32. `research: the onboarding recipe and guard transfer to quantum hardware`
-33. `research: qubit and coupler selection -- published calibration is a poor guide`
-34. `research: GPU kernels -- problem cost transfers, solution ranking does not`
-35. `fix: remove the fabricated-counter CSV that survived the tree restore`
-
-Patches are cumulative and ordered: `0001-handoff.patch`, then
-`0002-calibration-generalises.patch`, then `0003-quantum-hardware.patch`, then
-`0004-quantum-onboarding.patch`, then `0005-qubit-selection.patch`, then
-`0006-gpu-kernels.patch`, then `0007-remove-synthetic-data.patch`. Apply them in
-that order.
-
-## Trust the numbers
-
-```bash
-cd cpu && python3 verify_claims.py     # 84/84 claims verified
-cd cpu && python3 exp_interactions.py  # v2 vs v3 feature sets
-cd cpu && python3 active_learn_eval.py # active sampling vs random
-cd cpu && python3 topk_eval.py         # top-K regret (the actual use case)
-cd cpu && python3 conformal.py         # interval coverage
-cd cpu && python3 label_noise.py       # label reproducibility (the error floor)
-cd cpu && python3 -m pytest -q tests/test_env_pinning.py \
-             tests/test_features_contract.py tests/test_model_grouping.py
-# full suite: 25 passed, 17 skipped (the skipped ones need gcc)
-```
-
-Every figure in `HANDOFF_REPORT.md` is re-derived from the repo and asserted
-against a tolerance; the script exits non-zero on any drift. It also runs a
-paired test of the central claim on identical splits. The audit caught one real
-error in an earlier draft (a CV table computed with the wrong feature set),
-which is why it exists.
-
-## If a flag is missing, the checkout is stale
-
-`train.py: error: unrecognized arguments: --feature-set` means the patch series
-was applied up to an earlier commit. Check:
-
-```bash
-python3 train.py --help | grep feature-set     # should print it
-```
-
-Then re-apply the full `0001-handoff.patch`.
-
-## Building the XNNPACK shim
-
-Three things must line up, and the script now resolves all three:
-
-```bash
-XNNPACK_INCLUDE=~/projects/XNNPACK/include ./build_xnnpack_shim.sh
-```
-
-- **`xnnpack.h`** must match the library's ABI. PyTorch's bundled copy under
-  site-packages is excluded — it is a different version.
-- **`pthreadpool.h`** is a *separate project*, so it is not beside `xnnpack.h`.
-  A from-source XNNPACK tree keeps it at
-  `build/local/pthreadpool-source/include`, which the script finds.
-- **`libXNNPACK.so`** is linked **by file**, not `-lXNNPACK`. A runtime install
-  often has `libXNNPACK.so.0` without the unversioned `.so` symlink that `-l`
-  needs, which fails as `cannot find -lXNNPACK` even though it is installed.
-
-Override any of them:
-
-```bash
-XNNPACK_INCLUDE=... XNNPACK_PTHREADPOOL_INCLUDE=... XNNPACK_LIB=... \
-  ./build_xnnpack_shim.sh
-```
-
-**Then export the library path before running anything that benchmarks.**
-The shim links `libXNNPACK.so` by absolute path at build time, but the runtime
-linker still searches `LD_LIBRARY_PATH` — so a build that verifies fine can
-still fail on the first XNNPACK candidate:
-
-```bash
-export LD_LIBRARY_PATH=<dir with libXNNPACK.so>:$LD_LIBRARY_PATH
-```
-
-## Fixed: train.py crashed on the benchmarking path
-
-`train.py --from-csv` imported `Ranker` inside its branch, which binds the name
-for the whole function — so the *benchmarking* path raised `UnboundLocalError`.
-That path needs gcc, so it was never exercised here while `--from-csv` worked and
-the suite stayed green. Found by the first real run on the target box.
-
-Also: both feature sets are first-class (`--feature-set {v2,v3}`), and the build
-script now requires `pthreadpool.h` next to `xnnpack.h`, because the real header
-includes it.
-
-## GPU kernels: what transfers and what does not
-
-KernelBench-v3 (Apache-2.0): 2071 evaluations, 15 models × 60 problems ×
-{RTX 3090, H100, B200}, each with a PyTorch baseline and a generated kernel.
-
-**Problem cost transfers almost perfectly** — Spearman of the baseline per
-problem is +0.98 to +0.99 between every GPU pair, differing only by a constant
-scale (0.31×–0.74×).
-
-**Solution ranking does not.** For the same kernel measured on two GPUs, the
-per-problem Spearman is +0.20 to +0.43, and the fastest kernel on one GPU is the
-fastest on another only **26–46%** of the time. Normalising by the baseline
-(speedup) does not help.
-
-That is the CPU cross-machine result on a third domain: a machine's effect on
-*what work is expensive* is a scale factor and transfers; its effect on *which
-implementation wins* must be measured per machine.
-
-## Which qubits to use: published calibration is a poor guide
-
-A different selection problem — not which kernel implementation, but which
-physical device element. Kingston-156Q carries per-qubit (156) and per-coupler
-(176) observables for the same circuits.
-
-| predictor | qubits: hit / regret | couplers: hit / regret |
-|---|---|---|
-| live probe witness | **60% / 5%** | **60% / 6%** |
-| published calibration | 0% / 33% (T1) | 0% / 47% (CZ error) |
-| random | 0% / 75% | 0% / 51% |
-
-IBM's published per-coupler CZ error correlates **0.226** with the error actually
-measured on that coupler; a live probe correlates **0.696**. Picking the five best
-qubits by published T1 finds none of the true best five.
-
-And a model does **not** beat the single feature (ρ 0.652 vs 0.702; top-5 hit 40%
-vs 60%) — the other features add variance without signal.
-
-## The same framework on quantum hardware
-
-Tested on real data rather than by analogy — Kingston-156Q (CC-BY-4.0), 216
-circuits on IBM Heron r2 across four batches:
-
-| split | n | p50 | spearman |
+| target | bar | value | result |
 |---|---|---|---|
-| test_temporal | 48 | 2.7% | 0.986 |
-| test_ood_physics | 24 | 88.1% | 0.730 |
-
-Ranking carries over (0.986 against 0.603 for CZ count alone; top-10 hit rate
-80% at 1.6% regret). Intervals carry over (93.8% at nominal 90%). The OOD
-failure has the same shape as a new operator class on CPU.
-
-**One CPU floor is absent**: 27 configs measured in more than one batch agree to
-a median sd of 0.0065, because 1024-shot averaging removes noise that
-minimum-of-seven timing cannot. These floors belong to the measurement protocol,
-not the modelling problem.
-
-**The onboarding recipe transfers.** The held-out physics regime goes 88.1% →
-37.9% p50 with five labels, 25.7% with fifteen. It stops short of in-distribution
-accuracy because the residual is *ranking* error (Spearman stays 0.73) — the same
-separation as CPU, where the shift repairs level and nothing repairs ranking.
-And the guard flags the regime before anything is run: 0% of in-distribution
-splits, 100% of the held-out one.
-
-## A new backend costs five labels
-
-The shim finally built and 61 XNNPACK candidates were measured — the first label
-set containing them. Holding XNNPACK out entirely:
-
-| labels for it | p50 | p90 | spearman |
-|---|---|---|---|
-| 0 | **731.8%** | 877.9% | **0.971** |
-| 5 | 13.4% | 28.8% | 0.970 |
-| 10 | 12.5% | 27.6% | 0.970 |
-
-**Ranking is already right with zero labels; only the level is wrong.** One
-multiplicative shift from five labels recovers in-distribution accuracy, no
-retraining. `calibrate.py` does it.
-
-| what differs | ranking | shift helps? |
-|---|---|---|
-| new backend, same machine | intact (0.97) | **yes** — 732% → 13% |
-| new machine | broken (0.81) | no |
-| new operator class | feature block absent | **partly** — matmul 18327% → 102% |
-
-Applied to every class held out in turn, the recipe helps **five of eight**.
-The two it hurts define its limits: `winograd` mixes two implementations in one
-class (real F(2,3) at 62.8 µs, direct fallbacks at 411.6 µs — a 6.6× split) so no
-single scale fits, and `conv3d` was already well predicted so the shift
-overcorrects.
-
-## A new operator needs labels
-
-Two attempted repairs for that failure — clamping predictions to the training
-range, and flooring them at the roofline — both move nothing:
-
-| held-out class | raw | clamped | floored |
-|---|---|---|---|
-| conv/d2/im2col | 472.3% | 472.3% | 472.3% |
-| matmul | 16965.6% | 16965.6% | 16965.6% |
-
-The clamp never binds (the failure is *under*-prediction inside the range) and
-the roofline floor sits 25× too low to catch it. It is a missing-information
-problem, not a bounded-output problem — no constraint recovers what the absent
-feature block would have told the model.
-
-
-Holding out an entire operator class — not just candidates — is the test that
-decides whether onboarding a new operator needs a labelling run:
-
-| held-out class | Huber p50 | OOD flag |
-|---|---|---|
-| conv/d1/fft | 13.8% | 100% |
-| conv/d2/direct | 53.3% | 100% |
-| conv/d2/im2col | **472.3%** | 100% |
-| matmul | **16965.6%** | 100% |
-| **median** | **45.6%** (in-distribution: 11%) | 7/7 |
-
-The mechanism is class-specific feature blocks: `matmul_M/N/K` are constant for
-every non-matmul candidate, so with matmul held out those weights are
-unconstrained. Neither linear nor tree models generalise — they fail differently
-(trees saturate, linear extrapolates).
-
-The guard fires for **7 of 7**, so the failure is detected rather than silent.
-There is no zero-label path for a new operator.
-
-## Weight-space transfer across machines
-
-Task arithmetic asks whether a model is a base plus a task vector that composes.
-Two label sets over the same feature space make it testable — and the answer is
-no:
-
-| | |
-|---|---|
-| cosine similarity of weights | +0.585 |
-| ‖w_x86 − w_ARM64‖ | 3.98, against model norms of 3.82 and 4.73 |
-| ARM64 weights on x86 labels | p50 94.4%, spearman 0.805 |
-| + one intercept shift | p50 49.3%, **ranking unchanged** at 0.805 |
-| x86 in-domain | p50 4.6%, spearman 0.994 |
-
-A single scalar fixes the level and does nothing for ranking. Pooling both
-machines is worse than either (p90 31%→80% on ARM64, 27%→60% on x86). **Each
-setup needs its own labelling run** — there is no transfer shortcut.
-
-## Ranking a workload you have never benchmarked
-
-```bash
-cd cpu && python3 shortlist.py --model data/model.pkl \
-                               --reference data/bench_arm64_400.csv --topk 10
-```
-
-Ranks a pool, attaches 90% conformal intervals, and flags candidates outside the
-reference distribution. Measured discrimination:
-
-| candidates | flagged |
-|---|---|
-| held out from the reference | 8.0% |
-| interpolated between known shapes | **0.0%** |
-| extrapolated beyond them | **100.0%** |
-
-Interpolation is allowed, extrapolation is caught. The interval does *not* widen
-for OOD candidates — the flag is the warning, and the tool prints one when
-flagged candidates reach the top-K.
-
-## The repeat-count question, half answered
-
-Raising the repeat count from 7 to 21 tightens run-to-run spread only slightly
-and shifts labels **down 1.5%** — at N=101 the shift is 8%. min-of-N is
-monotone, so more repeats can only lower the number.
-
-Two consequences: `repeat=21` is unlikely to close a 20% gap (the x86 harness
-gives ~7% spread at the same N, so machine state dominates, not repeat count),
-and if you change N, relabel the whole pool — never half of it.
-
-## The other WSP techniques don't apply
-
-Two further techniques from the literature were implemented and measured
-(`wsp_research.py`), and both fail:
-
-- **Direction removal** — projecting a behaviour's direction out of the weights
-  flips the bias sign instead of shrinking it, and takes p50 from 8.5% to 70.6%.
-  It removes all sensitivity along that direction, which only works if the model
-  has spare capacity to re-represent the behaviour. 68 parameters for 400 labels
-  is not spare capacity.
-- **Shortcut circuit** — a gated residual corrector makes p90 worse at every
-  setting (+0.4 to +4.5 pp). The gate's AUC explains it: at 0.63–0.78, which
-  candidates will fail is only weakly predictable from shape features.
-
-WSP's repair techniques presuppose redundancy. Reading weights works at any
-scale because it is inspection; fixing and writing need capacity.
-
-## The one feature change that works
-
-Every earlier feature attempt added physics nobody had measured and failed.
-Reading the weights located a *representational* defect instead, and fixing it
-worked:
-
-| feature set | `w[bytes_rw_log]` | p50 | p90 | p95 |
-|---|---|---|---|---|
-| v2 (54) | **−29.62** unphysical | 11.4% | 36.6% | 55.4% |
-| v3 (68) | **+0.24** physical | 10.9% | 35.5% | 53.1% |
-
-`Ranker(feature_set='v3')` — opt-in, because the default stays `v2` so every
-number in the report remains reproducible. v3 is equal or better; prefer it for
-new work.
-
-## Weight-space programming
-
-```bash
-cd cpu && python3 wsp.py read                  # dump weights, flag defects
-cd cpu && python3 wsp.py fix --method merge-pair
-cd cpu && python3 wsp.py program --prior roofline
-cd cpu && python3 wsp.py ablate --feature kernel_log
-```
-
-Reads the surrogate's weights as a program: what each feature does, which signs
-are physically impossible, which pairs cancel. Two findings worth knowing:
-
-- `bytes_rw_log` carries weight **−29.6** while `bytes_per_call_log` carries
-  **+30.7** — they cancel, and individually neither means anything. Removing
-  either destroys the model (p50 9.3% → 417%), so this is not a bug to fix but
-  a feature-set limitation.
-- `kernel_log` weighs only −1.86, yet ablating it takes p90 from 33% to 132%.
-  Magnitude is a poor guide to importance.
-
-## If you have a trained model
-
-Loading a model trained on the target box exposed a reproducibility bug: the
-pickle did not record which machine profile the features were built under, so
-the same `.pkl` answered differently depending on load order (in-sample p50 8.7%
-vs 12.3%). Fixed — `Ranker` now stores and restores its profile.
-
-Check any model's provenance first:
-
-```bash
-python3 model_info.py data/model.pkl --data data/bench.csv
-```
-
-It prints which CSV, how many labels, which machine profile, which model, and
-whether the CSV you point it at looks like the training data. A model that
-cannot answer that is not auditable.
-
-Retrain with the correct profile and model selection:
-
-```bash
-python3 train.py --from-csv data/bench.csv --out data/model.pkl \
-                 --machine-profile neoverse_v2 --model auto
-```
-
-At 400 labels `auto` selects GBM, which beats Huber on every cross-validated
-metric (p90 33.5% vs 37.5%, p95 46.7% vs 58.0%).
-
-## One inherited finding is wrong
-
-The handoff's second headline negative finding — *"active sampling ties or loses
-to random below ~10³ configs"* — had never been tested. Tested now
-(`active_learn_eval.py`, 400 labels, equal budget):
-
-- **Ranking: claim holds.** Top-20 hit rate flat within 1.3 pp.
-- **Accuracy: claim fails.** Uncertainty sampling reaches p90 43.8% vs random's
-  55.2% at the same label count — 21% relative, consistent from 60 labels up.
-- **The ~10³ crossover is unsupported** at a pool of 320.
-- EI, Thompson and eps-greedy behave differently; the claim lumped them together.
-
-Correct this before publication.
-
-## The headline changed
-
-The surrogate was judged by maximum point error and kept failing. Judged by what
-it is for, it passes:
-
-| criterion | bar | measured |
-|---|---|---|
-| top-20 regret (320 labels) | < 15% | **5.8%** (best trivial baseline: 23.0%) |
-| top-10 hit rate | > 75% | **85.5%** |
-| 90% interval coverage | 85–95% | **89.8%** |
-| fraction within ±40% | > 85% | **92.2%** |
-| spearman | > 0.95 | **0.972** |
-
-The original acceptance criterion was *"predicted 100 µs, actual between 60 and
-140 µs"* — an interval claim, met for 92.2% of candidates. It was never a
-point-prediction requirement.
-
-## Headline
-
-1. **`features.py` could not be imported.** `_cache_features` was defined below
-   the module-level `FEATURE_NAMES = list(extract(_PROBE).keys())`, so every
-   entry point in the repo died on `NameError`. Fixed.
-2. **Path A is falsified.** 7 cache/SIMD features, 5 of them constant over the
-   pool; adding them degrades every model at every machine profile. The expected
-   88.5% → 50–65% improvement goes the other way (104% → 290%).
-3. **The 40% `MRE_slow` bar is not measurable.** It is a maximum, so it scales
-   with holdout size: 63% at n=20, 156% at n=100, same model. Replaced with
-   quantile and coverage criteria.
-4. **The residual is generalisation, not missing physics.** GBM fits the
-   training labels to 20.7% max in-sample; the learning curve flattens at ~140
-   labels.
-5. **Path B is NOT viable on the target box as configured.** The preflight said
-   `FULL`, but that only proved an event could be *opened*: the real run wrote
-   400 labels with every counter at zero. The preflight now requires the counter
-   to actually increment and reports `opens_but_zero` otherwise.
-   `counter_predictor.py` has an oracle mode that settles it before anyone
-   builds the rest: if TRUE counters do not beat the direct model, no counter
-   predictor can help.
-6. **The null result replicates.** 441 candidates re-labelled on an x86 box with
-   a compiler-free harness give the same answer (Huber 147.0 / 145.4 / 144.8
-   across S45 / S52 / S54), and the same answer again inside the im2col class
-   the mechanism was designed for.
-7. **The BLAS guard was not enforced.** 10 of 33 modules imported numpy before
-   `_env`, including `stratified_train.py` — the script behind the original
-   handoff's numbers — and `prod_model.py`, where the guard sat one line too
-   late to do anything. `sitecustomize.py` only fires when the cwd is the repo
-   root, and fails silently otherwise. Now enforced by a test.
-8. **Much of the spread is implementation quality.** `conv2d direct` runs up to
-   24x slower than `im2col` on identical work. Fitting one model per group
-   (`Ranker(group='op_dims')`) cuts p90 by 25% relative at 441 labels, and does
-   nothing at 200.
-9. **The best model depends on the label count.** Huber wins p90 at 200 labels
-   (31.0% vs 58.0%); GBM wins at 400 (p90 33.5% vs 37.5%, p50 9.6% vs 11.0%).
-   `Ranker(model='auto')` cross-validates and picks — that is now the default.
-10. **The learning curve does not flatten — my earlier "~140 labels" was a
-    Huber plateau.** With 400 labels, GBM reaches p90 31.5% at 320 training
-    points and extrapolates to ~29% on the full pool, against an asymptote of
-    ~20%. That asymptote is the same size as label noise: 10% of candidates move
-    more than 20% between two runs of identical code. **Label variance, not
-    label count, is the next lever.**
-11. **The effect is at the noise floor, and the sign is protocol-dependent.**
-   Paired on identical splits the cache features are worse in 82% of 60 splits
-   (median +14.5 pp, p<1e-4); under pooled 5-fold CV they are marginally better
-   (Huber p90 37.2% -> 32.6%). Both are reported. What the data supports is a
-   few-point change against a predicted 30-40% gain — a null result, not a
-   demonstrated regression.
-
-## Apply the patch
-
-```bash
-cd ~/projects/cpu
-git am 0001-handoff.patch        # or: git apply 0001-handoff.patch
-```
-
-Then:
-
-```bash
-python3 -m pytest -q tests/test_features_contract.py    # expect 7 passed
-python3 acceptance_test.py --seeds 5                    # runs with no compiler
-python3 perf_counters.py                                # FULL on the ARM64 box
-./build_xnnpack_shim.sh                                 # if train.py hits xnnpack
-python3 train.py --n-bench 400 --counters --data data/bench.csv
-python3 counter_predictor.py --oracle --data data/bench.csv
-# but check perf_counters.py first: if it says opens_but_zero, --counters
-# cannot produce usable data on this machine no matter what
-```
-
-## Reproduce the numbers
+| band40 accuracy | ≥ 98% | 98.83% | PASS |
+| p95 relative error | ≤ 10% | 9.14% | PASS |
+| Spearman | ≥ 0.98 | 0.987 | PASS |
+| top-20 regret | ≤ 1% | 0.41% | PASS |
+| gate coverage | ≥ 90% | 98.25% | PASS |
+| max accepted error | ≤ 30% | 24.24% | PASS |
+| provenance | 100% | 100% | PASS |
+| numerical correctness | all pass | 121 of 513 runnable | **PARTIAL** |
+
+Seven pass, one partial. Target 8 holds for the 121 candidates that can run
+against a NumPy reference here; the other 392 need `gcc` or the ARM64 shim. Run
+`python3 correctness_check.py --all` on the target box to close it.
+
+## Applying the patch series
+
+Verified by doing it: clone, check out `4b397a1`, `git am` the 65 patches, then
+diff against the committed HEAD. All 65 apply with a clean exit and reproduce the
+tree **except for one file**: `data/gpu_kernelbench_v3.csv` comes back with LF
+line endings where the committed copy has CRLF.
+
+That is a `git am` normalisation, not a content difference — 2,072 lines differing
+only in `\r`. `.gitattributes` now marks `*.csv -text` so it cannot recur, but the
+patch that first adds the file predates that file, so it carries normalised
+content.
+
+**Use `cpu/` as the authoritative tree.** The patches are the history; `cpu/` is
+the state.
+
+## Verification
+
+- `python3 verify_claims.py` — **371 gated claims**, each recomputed from the
+  data and compared against the number quoted in the report
+- `python3 -m pytest tests` — **144 tests collected**, 127 passing, 17 skipped
+- `python3 acceptance_gate.py` — the eight engineering targets
+- `python3 correctness_check.py` — numerical correctness against a NumPy reference
+- `python3 -m pyflakes *.py tests/*.py` — clean
+
+Run the first two before trusting anything in the report.
+
+## Using it
+
+`cpu/autotune.py` is the entry point. Give it a shape; it returns the fastest
+implementation and says how many benchmarks it used.
 
 ```bash
 cd cpu
-python3 exp_path_a2.py                  # Path A A/B, 3 feature sets x 3 profiles
-python3 diagnose_ceiling.py             # in-sample vs 5-fold CV
-python3 acceptance_test.py --seeds 5    # 5-seed validation
-
-# replication on a second machine, no compiler needed
-python3 bench_numpy.py data/bench_numpy.csv
-python3 exp_path_a2.py --data data/bench_numpy.csv --tag numpy_x86 --profiles x86_avx2
+python3 autotune.py --op conv --dims 2 --shape 32,32 --cin 3 --cout 16 --kernel 3
 ```
 
-All of the above run offline, with no compiler, against the 200 ARM64 labels in
-`data/bench.csv`. Only `acceptance_test.py --live` needs `gcc` and the XNNPACK
-shim, and was therefore not run here.
+```
+4 implementation variants
 
-## Caveats
+variant         measured    predicted    error
+xnnpack            27.4us       27.5us     +0.4% <- best
+im2col             44.8us       44.7us     -0.2%
+winograd          126.5us      126.5us     +0.0%
+direct            332.8us      332.8us     +0.0%
 
-- 200 labels, not the 400 the earlier runs used. Absolute numbers are not
-  directly comparable to the previous handoff's, and are if anything pessimistic.
-- `data/bench.csv` is stale by 16 feature columns. Only `key` and `latency_s` are
-  used; all features are recomputed from the candidate spec.
-- Machine profile values are datasheet approximations. The Path A conclusion
-  holds at all six profiles regardless.
-- Nothing that benchmarks live was executed: this box is x86_64 with no compiler,
-  so `ckernels.lib()` cannot build `conv.so`. The 441-label x86 set came from
-  `bench_numpy.py` instead, which is a different implementation of the same ops,
-  not the project's C kernels.
-- `bench_numpy.py`'s winograd is pure NumPy and therefore slower than direct,
-  which is unrealistic; drop it with `--drop-variant winograd` when comparing.
-- There is no fabricated-counter CSV in the repo any more; the Path B test
-  builds one in a temp directory. Any counters you see in `tests/` are invented
-  and prove plumbing only.
+Best: xnnpack at 27.4us
+Benchmarks used: 4 of 4 variants
+```
+
+Other forms:
+
+```bash
+python3 autotune.py --op matmul --M 256 --N 256 --K 256
+python3 autotune.py --op conv --dims 1 --shape 256 --cin 8 --cout 16 --kernel 5
+python3 autotune.py --op conv --dims 2 --shape 64,64 --cin 3 --cout 32 --kernel 3 --dry-run
+python3 autotune.py ... --json
+```
+
+Two things it does that matter:
+
+**It measures what it cannot resolve.** Every prediction carries a standard
+deviation. Above `--sd-gate` (default 0.20) the candidate is benchmarked whatever
+its rank, so the answer is measured exactly when the model is unsure. An
+in-distribution shape comes back at sd ~0.03 and is trusted; a shape outside the
+fitted pool comes back at sd ~0.21 and everything is measured. The flag is the
+difference between a number you can quote and one you cannot.
+
+**It excludes the dispatch floor.** Timings within 2x of the harness's own call
+overhead are not kernel times, and including them makes "best" mean "closest to
+the measurement artefact".
+
+`can_surrogate.py` answers whether a given compute is in scope, and why not when it
+is not:
+
+```bash
+python3 can_surrogate.py --op conv --dims 2 --shape 32,32 --cin 3 --cout 16 --kernel 3
+```
+
+It checks four things independently -- is the variant in the pool, is the shape inside
+the covered range, does the model's sd clear the gate, is the prediction monotonic in
+work -- and names whichever failed. `4 of 4 variants usable` means trust the numbers;
+`0 of 4` with reasons means measure.
+
+`matmul_demo.py` applies the same surrogate to matrix multiplies and shows where it
+stops working:
+
+```bash
+python3 matmul_demo.py --sizes 32,64,128,256,512
+```
+
+The pool covers M,N,K in {32,64,128}. Inside that range sd is 0.026-0.039 and the
+ordering matches FLOPs; at 256 it flags itself (sd 0.534); at 512 it predicts 48 us for
+a matmul that does 8x the work of the 318 us one, and the demo says so rather than
+printing the number as usable.
+
+`--dry-run` skips benchmarking and prints the ranking with sd, which is useful for
+seeing whether a shape is inside the fitted distribution at all.
+
+**The surrogate is cached.** Fitting takes ~1.4 s and the result is reused across
+invocations, keyed on the label file's content hash, the feature set, the machine
+profile and the mtimes of `model.py` and `features.py`. Any of those changing forces
+a refit, so a stale cache cannot serve a confident prediction from data that no longer
+exists. `--no-cache` bypasses it. The cache file is `data/surrogate_cache.pkl` and is
+gitignored.
+
+## THEORY.md
+
+`cpu/THEORY.md` states five theses with predictions, evidence, mechanisms and
+falsification tests:
+
+| thesis | status |
+|---|---|
+| T1 Quantisation — a hit rate cannot resolve differences below 1/K | **tested, confirmed** |
+| T2 Uncertainty asymmetry — sd encodes magnitude, not direction | **tested, confirmed** |
+| T3 Regime diversity — an interpolator needs more than one latency regime to pay; within one it is worth ~4pp, across regimes ~19pp | **explained** |
+| T4 Identifiability — n >= p + 2 to identify a p-parameter model | **tested, confirmed** |
+| T5 Regret spectrum — failures land on `min(G_j)/min(G_best)`, a discrete set | **tested, confirmed** |
+
+T1 is the one that changed a result: three tests had reported no ranking advantage
+for the better model, and the metric was the reason. Swap counts show a 32-64%
+reduction that the quantised hit rate could not express.
+
+T5 is the only one that predicts before measuring: the spectrum is computable from
+the pool's per-group minima, so the possible regrets can be listed without running a
+trial. Every failure above 5% landed on a predicted ratio (23 of 23); every
+off-spectrum failure was below 2.3%.
+
+T3 was stated backwards when first written and withdrawn. What replaced it is
+narrower and tested at 25 points: the advantage shrinks as labels accumulate.
+
+## The two papers
+
+`cpu-autotuner-paper.pdf` (17 pages) — the main paper, retitled **"What Makes a
+Surrogate Trustable? Calibration, uncertainty asymmetry, and six failures"**. It
+leads with the thesis rather than the simulator claim: a measurement can eliminate
+a hypothesis without supplying a replacement. Generated from `paper.js`.
+
+`cpu/paper-negatives.pdf` (8 pages) — the standalone negatives paper, **"Seven
+Things That Do Not Improve a Surrogate"**. Negative results with mechanisms, the
+invalid-metric finding, and the coarse-statistic blindness that produced a wrong
+null. Generated from `paper-negatives.js`.
+
+Both are generated from scripts, so tables and numbers regenerate when results
+change.
+
+The report (`cpu/HANDOFF_REPORT.md`) remains the authoritative record — it has
+the full experiment log at §13.1-13.45 and the 222 gated claims. The paper is the
+readable summary of it.
+
+## What changed in this version
+
+**68 patches**, 67 commits over two sessions. Each verified in a clean
+clone of the upstream repo. Patch `0001` applies onto `2bff10e`; the rest apply in
+order.
+
+| patch | subject |
+|---|---|
+| `0001` | fix: features.py import, machine profiles, metric |
+| `0002` | research: the calibration recipe generalises, and where it |
+| `0003` | research: the framework applied to quantum hardware kernels |
+| `0004` | research: the onboarding recipe and guard transfer to quantum |
+| `0005` | research: qubit and coupler selection -- published |
+| `0006` | research: GPU kernels -- problem cost transfers across GPUs, |
+| `0007` | fix: remove the fabricated-counter CSV that survived the tree |
+| `0008` | research: five-session label audit -- the noise floor was |
+| `0009` | research: the reported metric moves 7.5pp from measurement |
+| `0010` | research: the holdout, not the measurement, dominates |
+| `0011` | research: band40 is the metric that can actually be measured |
+| `0012` | feat: acceptance_report.py -- the report to run |
+| `0013` | feat: simulate_stable.py -- pairing, CIs, and a |
+| `0014` | fix: Nadeau-Bengio correction -- only the median improvement |
+| `0015` | fix: candidate-level McNemar -- the band40 gain is real after |
+| `0016` | docs: the operational trade -- how much benchmarking can be |
+| `0017` | feat: Gaussian process surrogate -- 5.2x better median error |
+| `0018` | fix: the GP ranking advantage does not survive more seeds |
+| `0019` | docs: systematic surrogate comparison + consolidated negative |
+| `0020` | docs: why the negatives happened -- the decision set is |
+| `0021` | fix: two artefacts in the overhead analysis |
+| `0022` | fix: the overhead hypothesis fails its operational tests |
+| `0023` | docs: the fast end is a measurement floor, confirmed against |
+| `0024` | feat: enforce the dispatch floor, and the operational trade |
+| `0025` | research: the floor explains the GP band40 gap but yields no |
+| `0026` | research: probabilistic selection does not beat the point |
+| `0027` | fix: probabilistic selection over-read, plus the missing |
+| `0028` | fix: acceptance_report.model silently returned GBM for |
+| `0029` | research: p95 is the metric that shows the GP advantage |
+| `0030` | feat: point_simulator.py -- a full latency simulator for 97% |
+| `0031` | feat: a complete simulator -- 468 predicted, 9 measured |
+| `0032` | feat: the complete simulator on all 513 candidates -- 504 |
+| `0033` | feat: full simulation of every candidate -- 507 of 513 inside |
+| `0034` | research: all four proposed reduce models tested; the form is |
+| `0035` | research: the reduce penalty grows with size; no model |
+| `0036` | research: equal validation strength flips the reduce model |
+| `0037` | feat: reduce_factorial.py -- the four-timing mechanism test |
+| `0038` | feat: guard the fixed-g refit against an out-of-band g |
+| `0039` | research: the existing measurement setup already meets the g |
+| `0040` | fix: the C=1 spread is real jitter, not 80ns timer |
+| `0041` | research: independent holdout -- train on 400, predict 113 |
+| `0042` | research: a per-group reliability gate is worse than the |
+| `0043` | feat: the four-timing plan needs ONE timing -- three cells |
+| `0044` | research: the missing timing cannot be measured locally -- |
+| `0045` | docs: rewrite section 1 -- it described the state 40 patches |
+| `0046` | docs: rewrite sections 9-12 -- all four described a |
+| `0047` | research: the GP passes 5 of 6 revised bars; the sixth fails |
+| `0048` | fix: gate the summary numbers, and correct three that had |
+
+## Negative results
+
+`cpu/NEGATIVE_RESULTS.md` records every negative with its evidence: Path A, Path
+B, the ten surrogate families, the probabilistic selection rules, the per-group
+gate, the WSP repairs, the local factorial, and the six `reduce` candidates.
+
+## Data
+
+| file | contents |
+|---|---|
+| `data/bench_median_513.csv` | all 513 candidates, median of 5 sessions, `synthetic` flag preserved |
+| `data/bench_median_full.csv` | the 477 live candidates only |
+| `data/repeated_labels_full_513.csv` | 2,565 rows, five back-to-back passes each |
+| `data/bench_arm64_xnn.csv` | the original 400 labels (the independent-holdout training set) |
+| `data/gpu_kernelbench_v3.csv` | KernelBench-v3, Apache-2.0 |
+| `data/gpu_kernel_profiles.parquet` | AgentPerfBench, 148,077 NCU profiles |
+| `data/quantum_*.parquet` | Kingston-156Q, CC-BY-4.0 |
+
+Third-party data carries attribution in the per-directory READMEs.

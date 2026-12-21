@@ -1,0 +1,217 @@
+From f8680091bf55fc752ad313bc68aaad012d515ca7 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 21:29:39 +0000
+Subject: [PATCH] feat: the four-timing plan needs ONE timing -- three cells
+ already exist
+
+13.39-13.43 planned a 2x2 in (N,C) at N in {4096,16384}, C in {1,4}: four
+measurements. Checking the label set first shows three of the four already exist:
+
+  N=4096  C=1   (4096,)      2.08us
+  N=4096  C=4   (1024,)      9.85us
+  N=16384 C=4   (4096,)     35.08us
+  N=16384 C=1   --          MISSING
+
+So the experiment is ONE benchmark: a reduce with N=16384 and channels_in=1,
+e.g. in_shape=(16384,).
+
+WHAT THAT ONE NUMBER READS OFF (Delta(4096)=1.555 fixed):
+
+  t(16384,C=1)   Delta(16384)      g   verdict
+       7.41us          1.555   0.000   SIZE-INDEPENDENT
+       5.61us          1.831  +0.201   EXPONENT SHIFT, refit safe
+       4.56us          2.053  +0.350   EXPONENT SHIFT, band edge
+       3.70us          2.249  +0.501   EXPONENT SHIFT, refit refused
+      10.00us          1.255  -0.216   NEITHER
+
+Expected 5-6us if the exponent-shift model holds at g~0.2. A reading near 7.4us
+means the penalty is size-independent and a binary indicator is correct.
+
+TOOL: reduce_factorial.py --read-off 5.6 carries the three known cells, computes
+Delta at both sizes, and reports the verdict plus whether the refit is safe.
+
+Two tests pin it: read-off at 7.41/5.61/3.70us returns the expected verdicts, and
+the baked-in cell values are asserted against the five-session label set so they
+cannot drift from the data.
+
+- reduce_factorial.read_off + KNOWN, tests 9 (123 total), report 13.44.
+---
+ HANDOFF_REPORT.md              | 45 +++++++++++++++++++++++++++
+ reduce_factorial.py            | 57 ++++++++++++++++++++++++++++++----
+ tests/test_reduce_factorial.py | 35 +++++++++++++++++++++
+ 3 files changed, 131 insertions(+), 6 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 5073342..077e15d 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3197,6 +3197,51 @@ The table also confirms the uncertainty is calibrated across groups: sd p50 rise
+ 0.025 → 0.052 → 0.102 → 0.593 exactly as error p50 rises 1.29% → 1.80% → 6.16% →
+ 104.74%. The gate is reading a real signal, not an artefact.
+ 
++## 13.44 The four-timing plan needs ONE timing, not four
++
++§13.39 through §13.43 planned a 2×2 in (N, C) at N ∈ {4096, 16384} and
++C ∈ {1, 4} — four measurements. Checking the label set first: **three of the four
++cells already exist.**
++
++| cell | in_shape | latency |
++|---|---|---|
++| N=4096, C=1 | (4096,) | 2.08 µs |
++| N=4096, C=4 | (1024,) | 9.85 µs |
++| N=16384, C=4 | (4096,) | 35.08 µs |
++| **N=16384, C=1** | — | **missing** |
++
++So the experiment is **one benchmark**: a reduce with N = 16384 and
++`channels_in = 1`, e.g. `in_shape=(16384,)`.
++
++### What that one number reads off
++
++With Δ(4096) = log(9.85/2.08) = 1.555 fixed, the missing timing maps directly:
++
++| t(N=16384, C=1) | Δ(16384) | g | verdict |
++|---|---|---|---|
++| 7.41 µs | 1.555 | 0.000 | SIZE-INDEPENDENT |
++| 6.50 µs | 1.686 | +0.094 | SIZE-INDEPENDENT |
++| **5.61 µs** | 1.831 | **+0.201** | **EXPONENT SHIFT, refit safe** |
++| 4.56 µs | 2.053 | +0.350 | EXPONENT SHIFT, refit at the band edge |
++| 3.70 µs | 2.249 | +0.501 | EXPONENT SHIFT, refit refused |
++| 10.0 µs | 1.255 | −0.216 | NEITHER |
++
++The expected value is **5–6 µs** if the exponent-shift model holds at g ≈ 0.2.
++A reading near 7.4 µs would mean the penalty is size-independent and a binary
++indicator is the right model. A reading near 3.7 µs would put g outside the band
++where the refit beats the plain GP.
++
++### The tool
++
++```
++python3 reduce_factorial.py --read-off 5.6
++```
++
++It carries the three known cells, computes Δ at both sizes, and reports the
++verdict and whether the 2-parameter refit is safe. Two tests pin it: the
++read-off at 7.41 / 5.61 / 3.70 µs returns the expected verdicts, and the baked-in
++cell values are asserted against the five-session label set so they cannot drift.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/reduce_factorial.py b/reduce_factorial.py
+index e3c65a3..4c801e8 100644
+--- a/reduce_factorial.py
++++ b/reduce_factorial.py
+@@ -99,16 +99,61 @@ def refit_2param(cands, lat, g):
+     return np.exp(coef[0] + coef[1] * N + g * c4 * N), g
+ 
+ 
++# Three of the four (N, C) cells already exist in the five-session label set.
++# Only (N=16384, C=1) is missing, so one measurement completes the factorial.
++KNOWN = {
++    (4096, 1): 2.08,     # in_shape (4096,)
++    (4096, 4): 9.85,     # in_shape (1024,)
++    (16384, 4): 35.08,   # in_shape (4096,)
++}
++
++
++def read_off(t_16384_c1, known=KNOWN):
++    """One timing -> the mechanism verdict, using the three known cells.
++
++    The candidate to benchmark is a reduce with N = 16384 and channels_in = 1,
++    e.g. in_shape (16384,) with one channel. Expected value is about 5-6 us if
++    the exponent-shift model holds at g ~ 0.2.
++    """
++    return analyse(4096, known[(4096, 1)], known[(4096, 4)],
++                   16384, t_16384_c1, known[(16384, 4)])
++
++
+ def main():
+     ap = argparse.ArgumentParser()
+-    ap.add_argument('--n1', type=float, required=True)
+-    ap.add_argument('--n2', type=float, required=True)
+-    ap.add_argument('--t1c1', type=float, required=True, help='T(N1, C=1) in us')
+-    ap.add_argument('--t1c4', type=float, required=True, help='T(N1, C=4) in us')
+-    ap.add_argument('--t2c1', type=float, required=True, help='T(N2, C=1) in us')
+-    ap.add_argument('--t2c4', type=float, required=True, help='T(N2, C=4) in us')
++    ap.add_argument('--n1', type=float)
++    ap.add_argument('--n2', type=float)
++    ap.add_argument('--t1c1', type=float, help='T(N1, C=1) in us')
++    ap.add_argument('--t1c4', type=float, help='T(N1, C=4) in us')
++    ap.add_argument('--t2c1', type=float, help='T(N2, C=1) in us')
++    ap.add_argument('--t2c4', type=float, help='T(N2, C=4) in us')
++    ap.add_argument('--read-off', type=float, metavar='US',
++                    help='the ONE missing timing: reduce N=16384, C=1. '
++                         'Uses the three cells already in the label set.')
+     args = ap.parse_args()
+ 
++    if args.read_off is not None:
++        r = read_off(args.read_off)
++        print(f'read-off from t(N=16384, C=1) = {args.read_off} us')
++        print('  the other three cells are already measured: '
++              '2.08 / 9.85 / 35.08 us\n')
++        print(f'  Delta(4096)  = {r["delta_n1"]:+.3f}  ({r["penalty_ratio_n1"]:.2f}x)')
++        print(f'  Delta(16384) = {r["delta_n2"]:+.3f}  ({r["penalty_ratio_n2"]:.2f}x)')
++        print(f'  g            = {r["g"]:+.3f}\n')
++        print(f'VERDICT: {r["verdict"]}')
++        print(f'  {r["detail"]}')
++        if r['verdict'] == 'EXPONENT SHIFT':
++            safe = G_SAFE[0] <= r['g'] <= G_SAFE[1]
++            print(f'\n2-parameter refit: {"SAFE" if safe else "REFUSED"} '
++                  f'(safe band {G_SAFE[0]}-{G_SAFE[1]})')
++        return
++
++    missing = [k for k in ('n1', 'n2', 't1c1', 't1c4', 't2c1', 't2c4')
++               if getattr(args, k) is None]
++    if missing:
++        ap.error('missing ' + ', '.join('--' + m for m in missing)
++                 + ' (or use --read-off)')
++
+     r = analyse(args.n1, args.t1c1, args.t1c4, args.n2, args.t2c1, args.t2c4)
+     print(f'N1 = {args.n1:g}   N2 = {args.n2:g}\n')
+     print(f'  Delta(N1) = {r["delta_n1"]:+.3f}  -> C=4 is {r["penalty_ratio_n1"]:.2f}x C=1')
+diff --git a/tests/test_reduce_factorial.py b/tests/test_reduce_factorial.py
+index a564f46..4ec881b 100644
+--- a/tests/test_reduce_factorial.py
++++ b/tests/test_reduce_factorial.py
+@@ -78,3 +78,38 @@ def test_refit_in_range_reproduces_the_reduce_labels():
+     err = np.abs(pred - lat_red) / lat_red * 100
+     assert g == 0.20
+     assert np.median(err) < 25.0     # in-sample 20.5%; the LOO figure is 31.4%
++
++
++def test_read_off_uses_the_three_known_cells():
++    """One measurement decides it: three of the four (N,C) cells already exist."""
++    # 7.41us -> g=0, size-independent
++    r = RF.read_off(7.41)
++    assert r['verdict'] == 'SIZE-INDEPENDENT'
++    assert abs(r['g']) < 0.02
++    # 5.61us -> g=0.20, inside the safe band
++    r = RF.read_off(5.61)
++    assert r['verdict'] == 'EXPONENT SHIFT'
++    assert abs(r['g'] - 0.20) < 0.02
++    assert RF.G_SAFE[0] <= r['g'] <= RF.G_SAFE[1]
++    # 3.70us -> g=0.50, outside the safe band
++    r = RF.read_off(3.70)
++    assert abs(r['g'] - 0.50) < 0.02
++    assert not (RF.G_SAFE[0] <= r['g'] <= RF.G_SAFE[1])
++
++
++def test_known_cells_match_the_label_set():
++    """The baked-in values must be the ones actually in the five-session data."""
++    import schema
++    import simulate_full as SF
++    schema.set_machine('neoverse_v2')
++    cands, S = SF.load()
++    lat = np.median(S, axis=1)
++    got = {}
++    for i, c in enumerate(cands):
++        if c.op != 'reduce':
++            continue
++        N = int(np.prod(c.in_shape)) * c.channels_in
++        if (N, c.channels_in) in RF.KNOWN:
++            got[(N, c.channels_in)] = round(lat[i] * 1e6, 2)
++    for k, v in RF.KNOWN.items():
++        assert got[k] == v, f'{k}: table says {v}, data says {got[k]}'
+-- 
+2.39.5
+

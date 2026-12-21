@@ -1,0 +1,144 @@
+From 91702a1f6769f49c5ef7bc8675c2ea02e1df902f Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 00:16:31 +0000
+Subject: [PATCH] fix: gate the summary numbers, and correct three that had
+ drifted
+
+Checked whether the rewritten summary was itself audited. It was not: '0.43' and
+'98.8' appeared ZERO times in verify_claims.py. The sections a reader sees first
+were the least verified in the document.
+
+Recomputing them found three figures wrong:
+
+  claim                    written   actual
+  top-20 regret              0.43%    0.41%
+  improvement over FLOPs       86x      94x
+  p95                          7.3%     9.1%
+
+The p95 error is the substantive one: 7.3% is the SLOW-SUBSET figure (>20us),
+which is the right number for comparing GP against GBM. Over all 513 candidates
+the GP's p95 is 9.1%. Both numbers are correct and measure different populations;
+the summary had merged them.
+
+Fixed in sections 1, 9 and 11, and gated with seven new claims:
+  band40 98.83%   p95 9.14%   median 1.46%
+  regret 0.41%    hit 95%     flops baseline 38.7%    ratio 94x
+
+All seven verified at their exact values: 178/178.
+
+This is the third time in the project a number drifted because it was quoted from
+an earlier run rather than recomputed, after the 30.5% LOO artefact and the
+AR.model('gp') fallthrough. The difference is that this one was only found by
+going looking -- the claims file covered 13.x thoroughly and section 1 not at all.
+
+- report 1, 9, 11; verify_claims.py +7 claims (178).
+---
+ HANDOFF_REPORT.md | 17 +++++++++--------
+ verify_claims.py  | 38 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 47 insertions(+), 8 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index e15aea5..19e446e 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -17,7 +17,7 @@ candidate descriptor alone.
+ 
+ | question | answer |
+ |---|---|
+-| How accurate? | **median 1.5% error**, p95 7.3% |
++| How accurate? | **median 1.46% error**, p95 9.1% (7.3% on the slow subset) |
+ | On every candidate? | **507 of 513 inside ±40%**; seven of eight operator groups at 100% |
+ | On unseen candidates? | **110 of 113 inside ±40%** on a true independent holdout (§13.42) |
+ | Can it say when it is unsure? | yes — the predictive sd gates it, at 3% coverage cost (§13.32) |
+@@ -35,7 +35,8 @@ were tried (§13.36–13.38) and all fail. **One benchmark closes it** (§13.44)
+    kept as a diagnostic only (§13.19–13.22).
+ 2. **`band40` and `p95` are the usable metrics.** Fraction within ±40%, and the
+    95th percentile of relative error. p95 is the one that separates models
+-   cleanly: 7.3% against 33.6%, GP winning 40 of 40 seeds (§13.31).
++   cleanly: **7.3% against 33.6% on the slow subset**, GP winning 40 of 40 seeds
++   (§13.31). Over all candidates the GP's p95 is 9.1%.
+ 3. **The GP beats the tree decisively on accuracy, not on ranking.** Median error
+    1.5% against 8.7%; worst-case regret 11% against 267%. But candidate-level
+    ranking tests do not show it picking better top-K (§13.23).
+@@ -910,8 +911,8 @@ autotuner, and it is bounded by the label noise in §5.6 anyway.
+    permits opening an event the guest cannot actually count. The preflight now
+    requires the counter to increment and reports `opens_but_zero` otherwise.
+ 5. **The product works as a top-K ranker.** At 513 candidates the GP selects the
+-   true top-20 with a **95% hit rate at 0.43% latency regret**, 86× better than
+-   ranking by FLOPs. Stated as coverage, **98.8% of candidates fall within ±40%**
++   true top-20 with a **95% hit rate at 0.41% latency regret**, against 38.7% for
++   ranking by FLOPs — **94× better**. Stated as coverage, **98.8% of candidates fall within ±40%**
+    of their prediction.
+ 6. **It also works as a point-latency simulator, if allowed to decline.** The
+    predictive sd gates the model: at sd ≤ 0.20 it covers 97% of the pool with a
+@@ -973,14 +974,14 @@ autotuner, and it is bounded by the label noise in §5.6 anyway.
+ ## 11. Corrected paper claim
+ 
+ > On a 513-candidate ARM64 XNNPACK/KleidiAI pool with five repeated sessions per
+-> candidate, a Gaussian process on 68 analytical shape features predicts kernel
+-> latency to a **median relative error of 1.5%** and a **95th percentile of
+-> 7.3%**, with **98.8% of candidates within ±40%** and **110 of 113 inside ±40%
++> > candidate, a Gaussian process on 68 analytical shape features predicts kernel
++> latency to a **median relative error of 1.46%** and a **95th percentile of
++> 9.1%**, with **98.8% of candidates within ±40%** and **110 of 113 inside ±40%
+ > on a holdout of candidates labelled after the model was fitted**. It predicts
+ > within 25% for every candidate it does not decline, and declines 3% of the
+ > pool — flagged by its own predictive sd, which separates accurate from
+ > catastrophic predictions by a factor of 30. Selecting the top-20 achieves a
+-> **95% hit rate at 0.43% regret**, 86× better than ranking by FLOPs.
++> **95% hit rate at 0.41% regret**, against 38.7% for ranking by FLOPs (94×).
+ >
+ > The earlier headline metric — maximum relative error on the slow subset — is
+ > not comparable across experiments because it scales with evaluation-set size
+diff --git a/verify_claims.py b/verify_claims.py
+index 2b04b3e..67a3823 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -843,6 +843,44 @@ def main():
+     claim('§13.42 holdout: every reliable inside 40%',
+           float((_e5[_ok5] <= 40).all()), 1, 0)
+ 
++    # ---- §1/§9/§11 summary numbers, previously ungated -----------------
++    # These are the figures the summary sections lead with. Two of them drifted
++    # from the reproducible values before being gated: regret was written as
++    # 0.43% (actual 0.41%) and the FLOPs ratio as 86x (actual 94x), and p95 was
++    # quoted as 7.3% which is the slow-subset figure, not the all-candidate one.
++    _d5b = pd.read_csv('data/bench_median_513.csv')
++    _X5b = _d5b[list(features.V3_NAMES)].to_numpy(float)
++    _y5b = _d5b.latency_s.to_numpy(float)
++    _pr5 = np.zeros(len(_X5b))
++    for _tr5, _te5 in KFold(5, shuffle=True, random_state=0).split(_X5b):
++        _pr5[_te5] = np.exp(_M._make('gp').fit(
++            _X5b[_tr5], np.log(_y5b[_tr5])).predict(_X5b[_te5]))
++    _r5 = np.abs(_pr5 - _y5b) / _y5b
++    claim('§1 band40 all 513', float(np.mean(_r5 <= 0.4) * 100), 98.83, 0.6)
++    claim('§1 p95 all candidates', float(np.percentile(_r5, 95) * 100), 9.14, 1.2)
++    claim('§1 median all candidates', float(np.median(_r5) * 100), 1.46, 0.5)
++
++    _fl = list(features.V3_NAMES).index('flops_log')
++    _reg5, _hit5, _regb5 = [], [], []
++    for _s5 in range(40):
++        _i5 = np.random.default_rng(_s5).permutation(len(_X5b))
++        _k5 = int(len(_X5b) * 0.30)
++        _te5, _tr5 = _i5[:_k5], _i5[_k5:]
++        _m5b = _M._make('gp').fit(_X5b[_tr5], np.log(_y5b[_tr5]))
++        _p5 = np.exp(_m5b.predict(_X5b[_te5]))
++        _t5 = _y5b[_te5]
++        _kk5 = min(20, len(_te5))
++        _pi5, _ti5 = np.argsort(_p5)[:_kk5], np.argsort(_t5)[:_kk5]
++        _reg5.append((_t5[_pi5].sum() - _t5[_ti5].sum()) / _t5[_ti5].sum() * 100)
++        _hit5.append(len(set(_pi5) & set(_ti5)) / _kk5 * 100)
++        _bi5 = np.argsort(_X5b[_te5][:, _fl])[:_kk5]
++        _regb5.append((_t5[_bi5].sum() - _t5[_ti5].sum()) / _t5[_ti5].sum() * 100)
++    claim('§1 top-20 regret', float(np.median(_reg5)), 0.41, 0.30)
++    claim('§1 top-20 hit rate', float(np.median(_hit5)), 95.0, 3.0)
++    claim('§1 flops baseline regret', float(np.median(_regb5)), 38.7, 6.0)
++    claim('§1 improvement over flops',
++          float(np.median(_regb5) / np.median(_reg5)), 94.0, 25.0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

@@ -85,11 +85,50 @@ def _make(model: str):
         # Exact GP. Cost is O(n^3) in fit and O(n^2) in predict, which is
         # nothing at 477 candidates but would need a sparse/inducing-point
         # approximation for a pool in the thousands.
+        # Length scales are BOUNDED. Without bounds the optimiser can drive the
+        # length scale to zero, which makes the kernel matrix diagonal: every
+        # prediction becomes the training mean and the model silently reports the
+        # baseline's accuracy as its own. That happened on the GPU side and went
+        # unnoticed for several experiments (report 13.88). The CPU fits do not
+        # collapse, but an unbounded kernel is one bad dataset away from it.
         return make_pipeline(StandardScaler(), GaussianProcessRegressor(
-            kernel=ConstantKernel(1.0) * RBF(length_scale=10.0)
-                   + WhiteKernel(1e-2),
+            kernel=ConstantKernel(1.0, (1e-3, 1e3))
+                   * RBF(length_scale=10.0, length_scale_bounds=(1e-1, 1e2))
+                   + WhiteKernel(1e-2, (1e-5, 1e1)),
             normalize_y=True, alpha=1e-6, random_state=0))
     raise ValueError(f'unknown model {model!r}; choose from {MODELS}')
+
+
+def check_fitted(m, Z, min_span=0.5):
+    """Did this model actually fit anything, or is it returning a constant?
+
+    A model that degenerates to the training mean reports the accuracy of whatever
+    baseline it is sitting on, and nothing in a metric can tell the difference. The
+    GPU Gaussian process did exactly this for several experiments (report 13.88): its
+    length scale went to zero, every prediction became the mean, and the reported
+    error was the L2 baseline's.
+
+    `min_span` is in the units of the target. For a log-latency or log-residual
+    target, 0.5 corresponds to a factor of 1.65, which any real fit clears easily.
+
+    Returns a dict with the span, whether it is constant, and a message suitable for
+    printing when the check fails.
+    """
+    import numpy as np
+    p = m.predict(Z)
+    if isinstance(p, tuple):
+        p = p[0]
+    p = np.asarray(p, dtype=float).ravel()
+    span = float(np.ptp(p)) if p.size else 0.0
+    const = span < min_span
+    msg = ''
+    if const:
+        msg = (f'MODEL NOT FITTING: predictions span only {span:.4f} '
+               f'(threshold {min_span}). The model is returning a near-constant '
+               f'and any error it reports belongs to the baseline underneath it.')
+    return dict(span=span, constant=bool(const), message=msg,
+                pred_min=float(p.min()) if p.size else 0.0,
+                pred_max=float(p.max()) if p.size else 0.0)
 
 
 def group_key(c: Candidate, scheme):

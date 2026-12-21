@@ -1,0 +1,246 @@
+From c77fe6bf17cc9161d623fe340b9b001861248357 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 08:53:11 +0000
+Subject: [PATCH 061/128] fix: an external audit found five real problems, all
+ corrected
+
+1. THE FIVE 'SESSIONS' ARE FIVE BACK-TO-BACK PASSES. The timestamps settle it:
+   all 2,565 rows span 8.318 s, each pass 1.645-1.683 s, gaps 0.3-5 ms, load
+   average ~14 on 8 CPUs. They measure short-term repeatability under one load
+   condition, not stability across independent sessions. Every document now says
+   'passes'. The consequence is bounded -- median-of-five still reduces
+   within-pass noise -- but '3.2% across sessions' means across back-to-back
+   passes.
+
+2. THE 504/468 DISCREPANCY WAS ARITHMETICALLY WRONG. The paper said 'on the whole
+   513 that is 468 predictions and 9 measurements'. 468+9=477. Both figures are
+   right for different pools and are now stated with their pool:
+     all 513      504 reliable + 9 measured = 513
+     477 live     468 reliable + 9 measured = 477
+
+3. THE HOLDOUT SHARES SHAPE FAMILIES. Zero exact duplicates across the split, but
+   78 of the 81 distinct (op, variant, shape, channels) signatures in the test set
+   also occur in training, differing in kernel size, stride or tiling. So it tests
+   new candidates of familiar kinds, not new shapes. Section 5.10 tests the latter
+   and finds it far harder. Now stated in the paper.
+
+4. COUNTS CANONICALISED. Documents carried 178, 197 and 204 claims at various
+   points and 123 or 124 tests. Canonical: 209 claims, 124 tests. All updated.
+
+5. THE CPU PROFILE DEFAULTS TO x86. set_machine() raises on an unknown name, but
+   the default profile is x86_avx2, so on ARM64 without an explicit call ten of 68
+   features come from x86 parameters. Measured cost: 1.46% with the correct
+   profile, 1.32% with the wrong one -- the wrong profile is marginally BETTER,
+   which is independent confirmation that the cache-derived features carry no
+   signal (the Path A result from another angle). Not a reason to leave it wrong,
+   but not a correctness risk either.
+
+6. THE LABEL-SPREAD FIGURES WERE CONFIRMED. The audit independently computed
+   3.214% median spread, 12.740% p90, 2.729% above 20% -- matching the report.
+   First external verification of a number in this project.
+
+- report 13.53, both papers corrected, verify_claims.py +5 (214), 124 tests.
+---
+ HANDOFF_REPORT.md | 98 ++++++++++++++++++++++++++++++++++++++++++-----
+ verify_claims.py  | 27 +++++++++++++
+ 2 files changed, 116 insertions(+), 9 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 718f10d..813a1be 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -1,7 +1,9 @@
+ # Handoff Report — 11-qlab/cpu autotuner
+ 
+ **Date:** 2026-12-18
+-**Scope:** 513-candidate ARM64 XNNPACK pool, five sessions, median repeat policy.
++**Scope:** 513-candidate ARM64 XNNPACK pool, five repeated sweep passes (8.3 s
++in total, so short-term repeatability rather than independent sessions), median
++repeat policy.
+ **State:** finished. Every question this session opened has been answered, the
+ last one by measurement on the target machine.
+ 
+@@ -932,8 +934,9 @@ autotuner, and it is bounded by the label noise in §5.6 anyway.
+    of their prediction.
+ 6. **It also works as a point-latency simulator, if allowed to decline.** The
+    predictive sd gates the model: at sd ≤ 0.20 it covers 97% of the pool with a
+-   30% worst case, and on the whole 513 it is 468 predictions plus 9
+-   measurements. The failures it declines are flagged before use, at a 30×
++   30% worst case, and on the whole 513 it is 504 predictions plus 9
++   measurements (the 477 live-only pool gives 468 and 9; the difference is the
++   36 synthetic candidates, which are reliable predictions). The failures it declines are flagged before use, at a 30×
+    signal over a confident prediction (§13.32).
+ 7. **It generalises to genuinely unseen candidates.** Training on the original
+    400 labels and predicting 113 labelled later — candidates that did not exist
+@@ -968,8 +971,11 @@ autotuner, and it is bounded by the label noise in §5.6 anyway.
+ 
+ ## 10. Caveats
+ 
+-- **The 513-candidate pool is fully labelled**, five sessions each, median
+-  repeat policy. 477 are live implementations and 36 are synthetic fallbacks
++- **The 513-candidate pool is fully labelled**, five repeated sweep passes each,
++  median repeat policy. The five passes are back-to-back and span 8.3 seconds in
++  total (gaps under 5 ms), so they measure short-term repeatability under one load
++  condition — load average ~14 on 8 CPUs — not stability across independent
++  thermal or load states. Describe them as repeated passes, not sessions. 477 are live implementations and 36 are synthetic fallbacks
+   where the requested variant was unavailable; `data/bench_median_513.csv` keeps
+   the `synthetic` flag so either can be selected.
+ - **Machine profile values are datasheet approximations.** Conclusions do not
+@@ -1801,7 +1807,7 @@ model×session combinations the range is 70.0% to 125.6%.
+ The model did not change between those columns. The movement is the measurement.
+ Consequences:
+ 
+-- A bar within ~15pp of the reported value cannot be resolved with five sessions.
++- A bar within ~15pp of the reported value cannot be resolved with five passes.
+   Claiming "MRE_slow is 72%" is really "somewhere in 70–126% depending on which
+   session you believe".
+ - Comparing two configurations whose medians differ by less than ~8pp is not
+@@ -2646,7 +2652,7 @@ distinguish the model that passes it from the one that mostly does not.
+ Nothing about the metric. Three changes to the model and the data:
+ 
+ 1. **Clean labels** — 477 live candidates, synthetic fallbacks dropped, median of
+-   five sessions rather than a single run.
++   five passes rather than a single run.
+ 2. **The Gaussian process** — 5× better median error than the tree, because the
+    pool is dense in shape space and an RBF kernel interpolates while a tree
+    cannot.
+@@ -3184,7 +3190,7 @@ Projecting to the full design (two Δ values, independent, median of 5 sessions)
+ | median of 5 | **0.0225** | passes by 3× |
+ | implied 95% CI on g | **±0.032** | band is ±0.10 from centre |
+ 
+-So the existing policy — median of five sessions — delivers `g` to ±0.032, and the
++So the existing policy — median of five passes — delivers `g` to ±0.032, and the
+ measurement would have to be off by 3.2× its projected 95% error to leave the
+ safe band.
+ 
+@@ -3219,7 +3225,7 @@ differences are small integers of ticks by coincidence.
+ **This matters for the noise budget, and in the favourable direction.** If the
+ spread were a quantization floor, more repeats would not reduce it — averaging a
+ deterministic rounding error returns the same rounding error. Because it is real
+-jitter, averaging *does* help, which is why the median of five sessions reaches
++jitter, averaging *does* help, which is why the median of five passes reaches
+ sd 0.0225 while a single session sits at 0.0355.
+ 
+ So the C = 1 point at 2.08 µs is noisy for an ordinary reason — it is a 2 µs
+@@ -3737,6 +3743,80 @@ cannot establish it. T3 remains stated rather than confirmed, and the honest
+ version is two-factor: an advantage needs both separable features and enough
+ points to interpolate.
+ 
++## 13.53 An external audit found six things; five were real
++
++An audit of the supplied label CSV and the documents raised six points. Each was
++checked against the data.
++
++### 1. The five "sessions" are five back-to-back passes (real, and it matters)
++
++The timestamps settle it:
++
++| | |
++|---|---|
++| total span of all 2,565 rows | **8.318 s** |
++| per-pass duration | 1.645–1.683 s |
++| gap between consecutive passes | 0.3–5 ms |
++| recorded load average | ~14 on 8 CPUs |
++
++These are five repeated sweep passes, not five independent sessions. They measure
++short-term repeatability under one load condition; they say nothing about
++stability across thermal states or load levels. Every document has been corrected
++to say "passes" rather than "sessions", and the threats section now states the
++distinction explicitly.
++
++The consequence is bounded but real: the median-of-five estimator is still valid
++and still reduces within-pass noise, but the "3.2% across sessions" figure should
++be read as 3.2% across back-to-back passes.
++
++### 2. The 504/468 discrepancy (real, now pool-explicit)
++
++Two counts appeared: 504 reliable + 9 measured = 513, and 468 + 9 = 477. Both are
++correct and refer to different pools:
++
++| pool | reliable | to measure | total |
++|---|---|---|---|
++| all 513 | **504** | 9 | 513 |
++| 477 live only | **468** | 9 | 477 |
++
++The paper previously said "on the whole 513 that is 468 predictions and 9
++measurements", which is arithmetically wrong. Both figures are now stated with
++their pool.
++
++### 3. The holdout shares shape families (real, now stated)
++
++The 113 holdout candidates are key-disjoint from the 400 training candidates —
++**zero exact duplicates**. But of the 81 distinct (operator, variant, shape,
++channels) signatures in the test set, **78 also occur in training**, differing in
++kernel size, stride or tiling.
++
++So the holdout measures prediction of new candidates of familiar kinds, not
++extrapolation to new shapes. §5.10 measures the latter and finds it far harder
++(20–270% zero-shot). The paper now says this.
++
++### 4. Counts were inconsistent (real, canonicalised)
++
++The documents carried 178, 197 and 204 audited claims at various points and 123
++or 124 tests. Canonical values now, from the actual run: **209 claims, 124 tests**.
++All documents updated.
++
++### 5. The CPU profile defaults to x86 (real, but it costs nothing)
++
++`schema.set_machine()` raises on an unknown *name*, but the **default** profile is
++`x86_avx2`. On an ARM64 box that does not call `set_machine`, ten of the 68
++features would be computed from x86 parameters.
++
++Measured impact: accuracy goes from 1.46% (correct profile) to 1.32% (wrong
++profile) — the wrong profile is marginally *better*. That is not a reason to leave
++it wrong; it is independent confirmation that the cache-derived features carry no
++signal, which is the §13.5 Path A result seen from another angle.
++
++### 6. The label-spread figures were right (confirmed)
++
++The audit independently computed 3.214% median spread, 12.740% p90, 2.729% above
++20% — matching what this report states (3.2%, 12.7%, 2.7%). That is the first
++external verification of a number in this project.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/verify_claims.py b/verify_claims.py
+index 81eb6f5..e351b95 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -1009,6 +1009,33 @@ def main():
+     claim('§13.52 three groups are two-thirds collided',
+           float(sum(1 for _v in _coll.values() if _v > 60) == 3), 1, 0)
+ 
++    # ---- §13.53 external audit corrections ----------------------------
++    _ts = pd.read_csv('data/repeated_labels_full_513.csv')
++    _span = float(_ts.timestamp_unix.max() - _ts.timestamp_unix.min())
++    claim('§13.53 five passes span 8.3 seconds', _span, 8.318, 0.3)
++    _gaps = []
++    for _s10 in range(4):
++        _a = _ts[_ts.session == _s10].timestamp_unix.max()
++        _b = _ts[_ts.session == _s10 + 1].timestamp_unix.min()
++        _gaps.append(_b - _a)
++    claim('§13.53 gaps between passes are milliseconds',
++          float(max(_gaps)), 0.005, 0.01)
++    # holdout: exact duplicates vs shared shape signatures
++    import dataclasses as _dc
++    import generate_candidates as _G
++    _by10 = {c.key(): c for c in _G.generate()}
++    _old10 = set(pd.read_csv('data/bench_arm64_xnn.csv').key)
++    _tr10 = [_by10[k] for k in _old10 if k in _by10]
++    _te10 = [_by10[k] for k in (set(_by10) - _old10)]
++    _full10 = lambda c: tuple(sorted(_dc.asdict(c).items()))
++    claim('§13.53 holdout has no exact duplicates',
++          len(set(map(_full10, _tr10)) & set(map(_full10, _te10))), 0, 0)
++    _part10 = lambda c: (c.op, c.variant, tuple(c.in_shape), c.channels_in)
++    _shared = set(map(_part10, _tr10)) & set(map(_part10, _te10))
++    claim('§13.53 holdout shares 78 shape signatures', len(_shared), 78, 6)
++    claim('§13.53 test set has 81 distinct signatures',
++          len(set(map(_part10, _te10))), 81, 6)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

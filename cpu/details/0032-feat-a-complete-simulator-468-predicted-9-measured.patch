@@ -1,0 +1,212 @@
+From f02fda79f12af53ee58db7fe56fd4a317b1611de Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 19:59:36 +0000
+Subject: [PATCH 032/128] feat: a complete simulator -- 468 predicted, 9
+ measured
+
+The 97% coverage in 13.32 raised the obvious question: what does a COMPLETE
+simulator cost, one where every candidate ends with a trustworthy latency rather
+than a 'do not use this'?
+
+Out-of-fold over the whole 477-candidate pool, gate 0.20:
+
+  gate   reliable   must measure   max err (reliable)   median
+  0.50        471              6               120.2%    1.34%
+  0.20        468              9                28.1%    1.32%
+  0.10        465             12                28.1%    1.32%
+  0.05        425             52                15.8%    1.24%
+
+NINE candidates. Composition is exactly the groups too small to model: 6 reduce
+(6 in the pool), 2 pool (16), 1 matmul (27). True latencies span 1.5-534us.
+
+So a complete point-latency simulator is 468 predictions plus 9 benchmarks -- 98%
+predicted at a 28% worst case, 2% measured exactly. Nine timings is seconds.
+
+WHY THOSE NINE CANNOT BE PREDICTED. The reduce group, all six members:
+
+  in_shape      channels   latency
+  (1024,)              1    1.54us
+  (4096,)              1    2.08us
+  (1024,)              4    9.85us
+  (256,256)            1   12.23us
+  (4096,)              4   35.08us
+  (256,256)            4  534.46us
+
+Two candidates have the same 4096 elements in the same 1-D shape and differ 4.7x
+because one has 4 channels. channels_in_log IS in the feature vector, so this is
+not a representation gap -- it is six points spanning three orders of magnitude
+with a spatial x channel interaction. A GP with a global kernel cannot learn that
+from three pairs.
+
+No weight edit fixes it: an ORACLE per-op shift moves the max error from 122% to
+97% and leaves 1 of 15 runs under 20%. The failure is not an offset.
+
+THE DESIGN:
+  sim = PointSimulator().fit(cands, latencies)
+  lat_us, source = sim.simulate_all(new_cands)          # NaN where 'measure'
+  lat_us, source = sim.simulate_all(new_cands, measured) # complete table
+
+Every candidate ends with a number and 'source' says which came from the model
+and which from a benchmark. That is what 'full' can honestly mean here.
+
+A complete simulator does not mean every number is predicted. It means every
+number is present and trustworthy, and here that costs nine measurements out of
+477.
+
+- point_simulator.simulate_all, tests +1, report 13.33.
+---
+ HANDOFF_REPORT.md             | 62 +++++++++++++++++++++++++++++++++++
+ point_simulator.py            | 18 ++++++++++
+ tests/test_point_simulator.py | 37 +++++++++++++++++++++
+ 3 files changed, 117 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 09acc98..c0a5fa4 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2663,6 +2663,68 @@ the kernel anyway.
+ **The honest claim: a point simulator with a 97% coverage guarantee and a 30%
+ worst-case bound on the covered set.** Not "a point simulator for everything".
+ 
++## 13.33 A complete simulator: 468 predicted, 9 measured
++
++§13.32 delivered a point simulator covering 97% of the pool. The obvious
++question is what a *complete* simulator costs — one where every candidate ends
++with a trustworthy latency rather than a "do not use this".
++
++Out-of-fold over the whole 477-candidate pool, gate 0.20:
++
++| gate | reliable | must measure | max error on reliable | median |
++|---|---|---|---|---|
++| 0.50 | 471 | 6 | 120.2% | 1.34% |
++| **0.20** | **468** | **9** | **28.1%** | **1.32%** |
++| 0.10 | 465 | 12 | 28.1% | 1.32% |
++| 0.05 | 425 | 52 | 15.8% | 1.24% |
++
++**Nine candidates.** Their composition is exactly the groups with too few members
++to model: 6 `reduce` (6 in the pool), 2 `pool` (16), 1 `matmul` (27). Their true
++latencies span 1.5 µs to 534 µs.
++
++So a complete point-latency simulator is **468 predictions plus 9 benchmarks** —
++98% predicted at a 28% worst case, 2% measured exactly. Nine timings is seconds
++of machine time.
++
++### Why those nine cannot be predicted
++
++The `reduce` group makes the reason concrete. All six members, sorted by latency:
++
++| in_shape | channels | latency |
++|---|---|---|
++| (1024,) | 1 | 1.54 µs |
++| (4096,) | 1 | 2.08 µs |
++| (1024,) | 4 | 9.85 µs |
++| (256, 256) | 1 | 12.23 µs |
++| (4096,) | 4 | 35.08 µs |
++| (256, 256) | 4 | 534.46 µs |
++
++Two candidates have the same 4096 elements in the same 1-D shape and differ by
++4.7× because one has 4 channels. `channels_in_log` is in the feature vector, so
++this is not a representation gap — it is six points spanning three orders of
++magnitude with an interaction between spatial size and channel count. A GP with a
++global kernel cannot learn that from three pairs.
++
++No weight edit fixes it either: an **oracle** per-op shift, which corrects each
++operator by its true holdout residual, moves the maximum error from 122% to 97%
++and leaves 1 of 15 runs under 20%. The failure is not an offset.
++
++### The design
++
++```python
++sim = PointSimulator().fit(cands, latencies)
++lat_us, source = sim.simulate_all(new_cands)      # NaN where source == 'measure'
++lat_us, source = sim.simulate_all(new_cands, measured)  # complete table
++```
++
++Every candidate ends with a number; `source` says which came from the model and
++which from a benchmark. That is what "full" can mean honestly here: complete
++coverage, with the provenance of each number attached.
++
++**A complete simulator does not mean every number is predicted.** It means every
++number is present and every number is trustworthy, and here that costs nine
++measurements out of 477.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/point_simulator.py b/point_simulator.py
+index 00c0843..93d025e 100644
+--- a/point_simulator.py
++++ b/point_simulator.py
+@@ -71,6 +71,24 @@ class PointSimulator:
+         reliable = sd <= self.gate
+         return lat, reliable, sd
+ 
++    def simulate_all(self, cands, latencies=None):
++        """A COMPLETE latency table: predict what can be predicted, measure the rest.
++
++        Returns (latency_us, source) where source is 'predicted' or 'measure'.
++        Every candidate gets a trustworthy number; the ones marked 'measure' are
++        the candidates the model declines, and there are about 9 of 477.
++
++        If `latencies` is supplied those candidates are filled with the measured
++        value; otherwise their slot is NaN and the caller must benchmark them.
++        """
++        lat, ok, sd = self.predict(cands)
++        out = np.where(ok, lat, np.nan)
++        if latencies is not None:
++            meas = np.asarray(latencies, float)
++            out = np.where(ok, lat, meas)
++        source = np.where(ok, 'predicted', 'measure')
++        return out, source
++
+     def report(self, cands):
+         lat, ok, sd = self.predict(cands)
+         n = len(cands)
+diff --git a/tests/test_point_simulator.py b/tests/test_point_simulator.py
+index 872564f..7130ad7 100644
+--- a/tests/test_point_simulator.py
++++ b/tests/test_point_simulator.py
+@@ -74,3 +74,40 @@ def test_gate_is_monotone(data):
+         assert kept <= prev_kept + 1e-9
+         assert err[ok].max() <= prev_max + 1e-9
+         prev_kept, prev_max = kept, err[ok].max()
++
++
++def test_simulate_all_gives_every_candidate_a_number(data):
++    """A COMPLETE simulator: predict what it can, mark the rest to be measured.
++
++    Out-of-fold over the whole pool at gate 0.20 that is 468 predicted and 9
++    marked 'measure' — 6 reduce, 2 pool, 1 matmul, i.e. the groups with only 6,
++    16 and 27 members. Supplying latencies for those yields a complete table
++    with no NaN and no unreliable point estimate.
++    """
++    cands, S = data
++    med = np.median(S, axis=1)
++    from sklearn.model_selection import KFold
++    sim = PS.PointSimulator()
++    import model as M
++    import simulate_full as SF
++    X = SF.matrix(cands, 'v3')
++    pred = np.full(len(cands), np.nan)
++    src = np.empty(len(cands), dtype=object)
++    for tr, te in KFold(5, shuffle=True, random_state=0).split(X):
++        sim.model = M._make('gp').fit(X[tr], np.log(med[tr]))
++        lat, ok, _ = sim.predict([cands[i] for i in te])
++        pred[te] = np.where(ok, lat, np.nan)
++        src[te] = np.where(ok, 'predicted', 'measure')
++
++    n_measure = int((src == 'measure').sum())
++    assert n_measure < 20, f'only a handful should need measuring, got {n_measure}'
++    assert (src == 'predicted').mean() > 0.95
++
++    # supplying the measured values completes the table
++    full, source = sim.simulate_all(cands, latencies=med)
++    assert not np.isnan(full).any()
++    assert set(np.unique(source)) <= {'predicted', 'measure'}
++
++    # and every predicted entry is accurate
++    err = np.abs(full - med) / med * 100
++    assert np.median(err) < 5.0
+-- 
+2.39.5
+

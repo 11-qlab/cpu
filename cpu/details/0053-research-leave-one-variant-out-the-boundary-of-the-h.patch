@@ -1,0 +1,150 @@
+From 81ae3baa3790734ed33f007dc7e050e0ae946bf4 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Fri, 18 Dec 2026 01:16:37 +0000
+Subject: [PATCH 053/128] research: leave-one-variant-out -- the boundary of
+ the headline claim
+
+Every result so far predicted candidates of a kind the model had trained on. This
+tests extrapolation to an implementation it has never seen: hold out one operator
+variant, train on all the others, predict the held-out one.
+
+  held-out variant      n   zero-shot   +5 labels
+  conv/direct         176       68.2%       38.4%
+  conv/fft             72       19.8%        6.7%
+  conv/im2col          72      170.9%       32.7%
+  conv/winograd        72       45.0%       41.3%
+  conv/xnnpack         72      202.7%       27.6%
+  matmul/basic         27      269.7%       25.3%
+  pool/basic           16       57.2%       27.5%
+  reduce/basic          6      151.8%      546.9%
+
+ZERO-SHOT ON AN UNSEEN IMPLEMENTATION IS 20-270% OFF. Five labels from that
+variant bring it to 6.7-41%, except reduce.
+
+WHAT THIS CHANGES: the 1.46% headline is a WITHIN-KNOWN-IMPLEMENTATIONS number,
+not a claim that the surrogate predicts any kernel it is handed. For a new
+implementation the honest expectation is tens of percent, falling to 7-40% after
+five labels. That is still a cheap onboarding but a materially different claim.
+
+TWO ANOMALIES, BOTH EXPLAINED:
+- winograd stays at 41.3% after calibration because 26 of its 51 labels are
+  synthetic fallbacks; calibration cannot fix a target measuring a different
+  implementation.
+- reduce gets WORSE (151.8% -> 546.9%) because five points cannot locate a group
+  spanning three orders of magnitude.
+
+Recorded as report 13.46, added to the paper as 5.10 with Table 8 (16 pages), and
+gated with five claims: zero-shot xnnpack worst case 202.7%, fft after 5 labels
+6.7%, matmul after 5 labels 25.3%, winograd still above 35% after calibration,
+and every non-reduce variant improving.
+
+- report 13.46, paper 5.10 + Table 8, verify_claims.py +5 (183).
+---
+ HANDOFF_REPORT.md | 54 +++++++++++++++++++++++++++++++++++++++++++++++
+ verify_claims.py  | 25 ++++++++++++++++++++++
+ 2 files changed, 79 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 0055b11..f31935a 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3380,6 +3380,60 @@ existing 4.74×:
+ - if it lands **below 4.6 µs**, g exceeds the safe band and the six candidates
+   should simply be measured
+ 
++## 13.46 The boundary of the claim: an unseen implementation needs five labels
++
++Every result so far predicts candidates of a kind the model has trained on. A
++harder question is whether it can predict an **implementation it has never
++seen** — train on all variants except one, predict the held-out variant. This
++tests interpolation within known implementation types against extrapolation to a
++new one.
++
++| held-out variant | n | zero-shot | +5 labels |
++|---|---|---|---|
++| conv/direct | 176 | 68.2% | **38.4%** |
++| conv/fft | 72 | 19.8% | **6.7%** |
++| conv/im2col | 72 | 170.9% | **32.7%** |
++| conv/winograd | 72 | 45.0% | **41.3%** |
++| conv/xnnpack | 72 | 202.7% | **27.6%** |
++| matmul/basic | 27 | 269.7% | **25.3%** |
++| pool/basic | 16 | 57.2% | **27.5%** |
++| reduce/basic | 6 | 151.8% | 546.9% |
++
++**Zero-shot on an unseen implementation is 20–270% off**, and five labels from
++that variant bring it to 6.7–41% (except `reduce`, where the calibration makes it
++worse because the group spans three orders of magnitude).
++
++### What this changes
++
++The 1.46% headline is a **within-known-implementations** number. It is not a
++claim that the surrogate predicts any kernel you hand it. For a new
++implementation — a backend the model has not seen, a kernel family added later —
++the honest expectation is tens of percent error, falling to roughly 7–40% after
++five labels.
++
++That is still useful: five benchmarks to bring a new backend into range is a
++cheap onboarding, and it is the same recipe as §5.10 of the report's earlier
++backend-calibration result, now measured directly on the CPU pool's own variants.
++
++### The one anomaly worth naming
++
++`conv/winograd` stays at 41.3% even with calibration, against 6.7–32.7% for the
++others. The reason is the one established in §13.16: 26 of its 51 labels are
++synthetic fallbacks, so a model trained on the rest learns a mixture of the real
++kernel and the fallback path. Calibration cannot fix a target that is measuring
++something else.
++
++And `reduce` gets *worse* with calibration (151.8% → 546.9%), which is the same
++pathology in a sharper form: five points cannot locate a group spanning three
++orders of magnitude, so the shift is estimated from an unrepresentative sample.
++
++### How to state the result
++
++> The surrogate predicts to 1.46% median error for candidates whose
++> implementation type it has been trained on, including 110 of 113 candidates
++> labelled after fitting. For an implementation it has never seen, zero-shot
++> error is 20–270%; five labels from that implementation reduce it to 7–41%.
++
+ ## 14. Reproduce
+ 
+ ```bash
+diff --git a/verify_claims.py b/verify_claims.py
+index 67a3823..124dfc0 100644
+--- a/verify_claims.py
++++ b/verify_claims.py
+@@ -881,6 +881,31 @@ def main():
+     claim('§1 improvement over flops',
+           float(np.median(_regb5) / np.median(_reg5)), 94.0, 25.0)
+ 
++    # ---- §13.46 leave-one-variant-out --------------------------------
++    _grp = (_d5b.op + '/' + _d5b.variant).to_numpy()
++    _lov = {}
++    for _g in sorted(set(_grp)):
++        _te6 = np.where(_grp == _g)[0]
++        _tr6 = np.where(_grp != _g)[0]
++        if len(_te6) < 5:
++            continue
++        _m6 = _M._make('gp').fit(_X5b[_tr6], np.log(_y5b[_tr6]))
++        _p6 = np.exp(_m6.predict(_X5b[_te6]))
++        _i6 = np.random.default_rng(0).permutation(len(_te6))
++        _cal6, _rest6 = _i6[:5], _i6[5:]
++        _sh6 = np.median(np.log(_y5b[_te6][_cal6]) - np.log(_p6[_cal6]))
++        _p6c = _p6[_rest6] * np.exp(_sh6)
++        _lov[_g] = (float(np.median(np.abs(_p6 - _y5b[_te6]) / _y5b[_te6] * 100)),
++                    float(np.median(np.abs(_p6c - _y5b[_te6][_rest6])
++                                    / _y5b[_te6][_rest6] * 100)))
++    claim('§13.46 zero-shot xnnpack is worst-case', _lov['conv/xnnpack'][0], 202.7, 25.0)
++    claim('§13.46 five labels fix fft', _lov['conv/fft'][1], 6.7, 4.0)
++    claim('§13.46 five labels fix matmul', _lov['matmul/basic'][1], 25.3, 8.0)
++    claim('§13.46 winograd stays worst after calibration',
++          float(_lov['conv/winograd'][1] > 35), 1, 0)
++    claim('§13.46 every non-reduce variant improves with five labels',
++          float(all(_lov[g][1] < _lov[g][0] for g in _lov if g != 'reduce/basic')), 1, 0)
++
+     # ---- report --------------------------------------------------------
+     print(f'\n{"":4s} {"claim":52s} {"computed":>10s} {"report":>10s} {"tol":>7s}')
+     print('-' * 88)
+-- 
+2.39.5
+

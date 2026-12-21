@@ -1,0 +1,118 @@
+From 6687daad4815594dffb82a7b2026ee339c398966 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 20:40:32 +0000
+Subject: [PATCH 036/128] research: the reduce penalty grows with size; no
+ model rescues six points
+
+Three further approaches on the six reduce candidates.
+
+1. MECHANISM, SETTLED. Two 3-parameter models, equal counts:
+     cliff  a+b logN + k[C>1]          RSS 0.989   AIC  -4.82
+     exp    a+b logN + g[C>1] logN     RSS 0.383   AIC -10.51
+   The exponent-shift form fits 2.6x better. The channel penalty is NOT a
+   constant multiplier -- it grows with the size of the reduction. So a binary
+   'slow path' indicator cannot work, which the indicator model confirmed
+   (73.2%, no better than log-linear).
+
+2. THE CHANNEL EXPONENT CANNOT BE BORROWED FROM CONV. It is variant-specific:
+     conv/direct   logS +1.027   logC +0.115
+     conv/im2col   logS +0.662   logC +0.553
+     conv/fft      logS +0.540   logC +0.113
+     conv/winograd logS +0.899   logC +0.373
+   Range 0.11-0.55: no universal value to transfer.
+
+3. A TEMPTING NUMBER THAT IS AN ARTEFACT. The unregularised 4-param bilinear
+   reaches 30.5% median by LOO, against 64.2% for the ridge version -- apparently
+   a large win, and apparently showing the regularisation advice hurt.
+   It is an artefact: LOO trains on 5 points with 4 parameters, ONE residual dof.
+   The model nearly interpolates its training fold, so LOO measures interpolation.
+   Training on 4 gives 46%; the realistic 5-fold used everywhere else gives 87%.
+   The spread from 30% to 87% as the fold shrinks is the tell that six points do
+   not identify the model.
+
+Quoting the 30.5% would have been the third time in this project that a number
+improved because the validation got weaker.
+
+CONCLUSION: no model form rescues the six reduce candidates from six points. The
+mechanism is understood -- a size-dependent channel penalty -- but understanding
+it does not identify its parameters.
+
+- report 13.37.
+---
+ HANDOFF_REPORT.md | 60 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 60 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 03ec703..5e99dd6 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2861,6 +2861,66 @@ The practical consequence is unchanged: predict the other 507 candidates (all
+ inside ±40%, seven of eight groups at 100%) and measure these six. Six
+ benchmarks, seconds of machine time.
+ 
++## 13.37 The reduce mechanism, and why no model rescues it
++
++§13.36 tested four model forms for the six `reduce` candidates. Three further
++approaches were tried, and one produced a real finding about the mechanism even
++though none makes the group predictable.
++
++### The penalty grows with size — it is not a dispatch cliff
++
++Two 3-parameter models, one for each mechanism, fitted to the same six points:
++
++| model | RSS | AIC |
++|---|---|---|
++| cliff: `a + b·logN + k·[C>1]` | 0.989 | −4.82 |
++| **exponent shift: `a + b·logN + g·[C>1]·logN`** | **0.383** | **−10.51** |
++
++Equal parameter counts, so the comparison is fair. The exponent-shift form fits
++2.6× better and wins on AIC. **The channel penalty is not a constant multiplier —
++it grows with the size of the reduction.**
++
++That settles the mechanism question left open in §13.36, and it means a binary
++"slow path" indicator cannot work, which is what the indicator model confirmed
++(73.2%, no better than log-linear).
++
++### The channel exponent cannot be borrowed from conv
++
++Conv has 176 direct candidates and could in principle supply a prior. It does
++not, because the exponent is variant-specific:
++
++| variant | exponent on logS | exponent on logC |
++|---|---|---|
++| conv/direct | +1.027 | +0.115 |
++| conv/im2col | +0.662 | +0.553 |
++| conv/fft | +0.540 | +0.113 |
++| conv/winograd | +0.899 | +0.373 |
++
++The channel exponent ranges from 0.11 to 0.55 across variants. There is no
++universal value to transfer, and `reduce` is not obviously any one of them.
++
++### A tempting number that is an artefact
++
++The unregularised 4-parameter bilinear reaches **30.5% median** by leave-one-out,
++against 64.2% for the ridge version — apparently a large win, and apparently
++showing that the review's regularisation advice hurt.
++
++It is an artefact. LOO trains on 5 points with 4 parameters, leaving **one
++residual degree of freedom**: the model can nearly interpolate its training fold,
++so LOO measures interpolation rather than prediction. Training on 4 points gives
++46%, and the realistic 5-fold setting used everywhere else gives **87%**.
++
++The spread from 30% to 87% as the training fold shrinks is the tell: the model is
++not identified by six points. Quoting the 30.5% would have been the third time in
++this project that a number improved because the validation got weaker.
++
++### Conclusion
++
++No model form rescues the six `reduce` candidates from six points. The mechanism
++is now understood — a size-dependent channel penalty — but understanding it does
++not identify its parameters. Predict the other 507 (all inside ±40%) and measure
++these six.
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+

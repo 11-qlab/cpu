@@ -1,0 +1,116 @@
+From b70da342377e3db13d83f22b7d80c93d80ba0338 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 20:36:20 +0000
+Subject: [PATCH] research: all four proposed reduce models tested; the form is
+ the limit, not variance
+
+A review proposed four ways to model the six reduce candidates. Each tested by
+leave-one-out:
+
+  3-param log-linear a+bS+gC              73.2% median   220.9% worst
+  2-param power law on N only             74.9%          881.3%
+  4-param bilinear, ridge on S*C          64.2%          129.7%   <- best
+  work + channel indicator                73.2%          220.9%
+
+Ridge on the interaction is best and still leaves 64% median error. None usable.
+
+ADDING POINTS WOULD NOT BE ENOUGH. The review's identifiability argument is
+correct -- three of six points share N=4096, lying on S*C=4096, and the condition
+number of [1,S,C,S*C] is 113 against 48 for [1,S,C]. But variance is not what
+binds: the 4-param fit leaves a residual sd of 0.224 in log space -- 22% error
+IN-SAMPLE with four parameters on six points. A correct form would fit far
+closer. The nominal 95% bound is already 1.3-1.5x and adding two points off the
+hyperbola tightens it only to 1.3x. The variance is small; the form is wrong.
+
+NEITHER A CLIFF NOR A POWER LAW FITS. Fitting log T = a + b*logS separately per
+channel level gives b = 0.50 at C=1 and b = 0.96 at C=4. The exponent on spatial
+size depends on the channel count, so no constant multiplier, no single power
+law, and no additive indicator describes it. That interaction is what costs the
+fourth parameter.
+
+So the six reduce candidates cannot be modelled from six points -- not because of
+conditioning and not because of the estimator, but because the true relationship
+is not in any of the four families tried and six points cannot identify the one
+that would work. Predict the other 507 (all inside +-40%, seven of eight groups
+at 100%) and measure these six: seconds of machine time.
+
+- report 13.36.
+---
+ HANDOFF_REPORT.md | 61 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 61 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index a4712d8..03ec703 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -2800,6 +2800,67 @@ For a caller who needs a guarantee on the six, `simulate_all` still marks them
+ `measure`. For a caller who needs a number for everything, `predict` now returns
+ one, and `per_group_report` says how much to trust it.
+ 
++## 13.36 The reduce group: all four proposed fixes tested
++
++A review proposed four ways to model the six `reduce` candidates: collapse to
++3 parameters, regularise the interaction, add 2–4 targeted points, or model a
++discrete dispatch cliff. Each was tested by leave-one-out.
++
++| model | median LOO | worst |
++|---|---|---|
++| 3-param log-linear `a + b·logS + g·logC` | 73.2% | 220.9% |
++| 2-param power law on N only | 74.9% | 881.3% |
++| **4-param bilinear, ridge on S·C** | **64.2%** | **129.7%** |
++| work + channel indicator | 73.2% | 220.9% |
++
++Ridge on the interaction is the best of the four and still leaves 64% median
++error. None is usable.
++
++### Why adding points would not be enough
++
++The review's strongest argument was identifiability: three of the six points
++share N = 4096, so they lie on the hyperbola S·C = 4096 and the design matrix is
++ill-conditioned. The condition number of `[1, S, C, S·C]` is **113** against
++**48** for `[1, S, C]`. That is real.
++
++But the prediction variance is not what binds. The 4-parameter fit leaves a
++residual sd of **0.224 in log space — 22% error in-sample, with four parameters
++on six points**. A correct 4-parameter form would fit far closer. The nominal 95%
++prediction bound is already 1.3–1.5×, and adding two points off the hyperbola
++tightens it only to 1.3×:
++
++| point | 6 points | +2 off-curve | +4 grid |
++|---|---|---|---|
++| S=1024, C=1 | 1.5× | 1.4× | 1.3× |
++| S=1024, C=4 | 1.5× | 1.3× | 1.3× |
++| S=16384, C=4 | 1.3× | 1.3× | 1.3× |
++
++**The variance is small; the form is wrong.** More points would not rescue a
++bilinear model that already misses by 22% in-sample.
++
++### Why neither a cliff nor a power law fits either
++
++The review suggested the 4.7× channel jump is likely a discrete dispatch cliff,
++so a binary indicator would beat a smooth model. Tested as "work + channel
++indicator": 73.2%, no better than the log-linear form.
++
++The reason is visible in the exponents. Fitting `log T = a + b·logS` separately
++per channel level gives **b = 0.50 at C = 1 and b = 0.96 at C = 4**. The exponent
++on spatial size depends on the channel count, so no constant multiplier, no
++single power law, and no additive indicator describes it. The relationship needs
++an interaction, which is what costs the fourth parameter.
++
++### What this means
++
++The six `reduce` candidates cannot be modelled from six points — not because of
++conditioning, and not because of the estimator, but because the true relationship
++is not in any of the four families tried and six points cannot identify the one
++that would work.
++
++The practical consequence is unchanged: predict the other 507 candidates (all
++inside ±40%, seven of eight groups at 100%) and measure these six. Six
++benchmarks, seconds of machine time.
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+

@@ -1,0 +1,90 @@
+From aa9ee19197a2d5ab3a0a30c18937f47232ce45bc Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Sat, 19 Dec 2026 11:45:06 +0000
+Subject: [PATCH 095/128] docs: the within-run range is a lower bound, not an
+ estimate
+
+Two runs with --repeats 3:
+
+  run 1  median 206.46us  within-run range 192.7-209.2  (8.6%)
+  run 2  median 190.08us  within-run range 189.8-190.5  (0.4%)
+
+Run 2 reports a 0.4% range while the two medians differ by 8.6%. Three repeats in one
+process cannot see variance that changes between processes -- CPU frequency, cache
+state, other load -- so the range is a LOWER BOUND on real variability, not an estimate
+of it.
+
+The tool now says so in its output, and advises comparing two invocations before
+treating a narrow range as stable.
+
+This does not weaken the separation test: im2col at ~200us against winograd at ~1070us
+is a 5x gap and no plausible between-run variance closes it. But a narrow range on two
+CLOSE variants should be confirmed by a second invocation.
+
+- autotune.py output, report 13.71.
+---
+ HANDOFF_REPORT.md | 25 +++++++++++++++++++++++++
+ autotune.py       | 11 +++++++++--
+ 2 files changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 5270094..5f06267 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -4749,6 +4749,31 @@ Benchmarks used: 1 of 4 variants
+   (3 could not run and are not a saving)
+ ```
+ 
++### The range is a lower bound, not an estimate
++
++Two later runs with `--repeats 3` show the limit of the fix:
++
++| | median | within-run range |
++|---|---|---|
++| run 1 | 206.46 µs | 192.7–209.2 (8.6%) |
++| run 2 | 190.08 µs | 189.8–190.5 (**0.4%**) |
++
++Run 2 reports a 0.4% range while the two medians differ by 8.6%. **Three repeats in
++one process cannot see variance that changes between processes** — CPU frequency, cache
++state, other load. The range is therefore a lower bound on the real variability, not an
++estimate of it.
++
++The tool now says so:
++
++```
++  Ranges are within this process (3 repeats). Between-run variance can be larger;
++  compare two invocations before treating a narrow range as stable.
++```
++
++This does not weaken the separation test — im2col at ~200 µs against winograd at
++~1070 µs is a 5× gap, and no plausible between-run variance closes it. But it does mean
++a narrow range on two *close* variants should be confirmed by a second invocation.
++
+ ### What this says about the earlier live results
+ 
+ The 64% / 71% end-to-end reductions used a single measurement per candidate in the
+diff --git a/autotune.py b/autotune.py
+index f53deb9..a427ac5 100644
+--- a/autotune.py
++++ b/autotune.py
+@@ -298,8 +298,15 @@ def main():
+         print(f'{r["variant"]:12s} {r["latency_us"]:10.2f}us {rng:>19s} '
+               f'{r["predicted_us"]:10.2f}us {err:+8.1f}% {r["sd"]:6.3f}{flag}{mark}')
+ 
+-    # A single measurement of a fast kernel moves by tens of percent between runs,
+-    # so the winner is only a winner if its interval is clear of the runner-up's.
++    # The ranges above are WITHIN this process. Three repeats in one process cannot
++    # see variance that changes between processes -- CPU frequency, cache state,
++    # other load -- so a tight range is a lower bound on the real variability, not
++    # an estimate of it. Measured on one shape: run 1 reported an 8.6% range, run 2
++    # reported 0.4%, and the two medians differed by 8.6%.
++    if len(results) and min(r['n'] for r in results) > 1:
++        print(f'\n  Ranges are within this process ({args.repeats} repeats). '
++              f'Between-run variance can be larger;')
++        print('  compare two invocations before treating a narrow range as stable.')
+     noisy = [r for r in results if r['spread'] > args.max_spread]
+     if noisy:
+         print(f'\n  ! {len(noisy)} of {len(results)} variants measured with a '
+-- 
+2.39.5
+

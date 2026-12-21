@@ -1,0 +1,87 @@
+From 0c9d89c79d2754cbf0b2fa6c12c5b685e84e9aa1 Mon Sep 17 00:00:00 2001
+From: h <a@b>
+Date: Thu, 17 Dec 2026 21:25:32 +0000
+Subject: [PATCH] research: a per-group reliability gate is worse than the
+ global one
+
+The gate has been a single global threshold (sd <= 0.20). Per-group calibration is
+the obvious refinement since groups differ in how uncertain the model is. Tested a
+gate keeping 97% of EACH group:
+
+  scheme            kept   median     p95       max
+  global 0.20        98%    1.41%   7.56%     24.2%
+  per-group 97%      97%    1.40%   8.40%    185.1%
+
+The per-group gate is 7.6x worse on the tail. The reason is in the sd
+distribution:
+
+  group      n   sd p50   sd p90   sd max   err p50
+  conv     464    0.025    0.037     0.09     1.29%
+  matmul    27    0.052    0.091     0.34     1.80%
+  pool      16    0.102    0.290     0.44     6.16%
+  reduce     6    0.593    1.488     2.16   104.74%
+
+A 'keep 97% of each group' rule forces acceptance of 97% of reduce, whose
+predictions are wrong by a median of 105%. The global gate rejects all of them
+because every reduce candidate has sd above 0.20 -- which is exactly right.
+
+A coverage target per group is the wrong objective. The gate's job is not to
+accept a fixed fraction of each group; it is to accept only predictions the model
+can support, and the sd already encodes which those are.
+
+The table also confirms the uncertainty is calibrated across groups: sd p50 rises
+0.025 -> 0.052 -> 0.102 -> 0.593 exactly as error p50 rises 1.29 -> 1.80 -> 6.16
+-> 104.74%. The gate reads a real signal.
+
+- report 13.43.
+---
+ HANDOFF_REPORT.md | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/HANDOFF_REPORT.md b/HANDOFF_REPORT.md
+index 8dce481..5073342 100644
+--- a/HANDOFF_REPORT.md
++++ b/HANDOFF_REPORT.md
+@@ -3164,6 +3164,39 @@ reliability gate selected exactly the three it should have.
+ The 113 contain no `reduce` candidates — all six of those were in the original
+ 400 — so this test says nothing about the one group that remains unpredictable.
+ 
++## 13.43 A per-group reliability gate is worse than a global one
++
++The gate has been a single global threshold (sd ≤ 0.20). Since groups differ in
++how uncertain the model is, a per-group threshold is the obvious refinement.
++Tested: a gate that keeps 97% of *each* group.
++
++| scheme | kept | median | p95 | max |
++|---|---|---|---|---|
++| **global 0.20** | **98%** | **1.41%** | **7.56%** | **24.2%** |
++| per-group 97% | 97% | 1.40% | 8.40% | **185.1%** |
++
++The per-group gate is worse on the tail by **7.6×**. The reason is visible in the
++sd distribution:
++
++| group | n | sd p50 | sd p90 | sd max | error p50 |
++|---|---|---|---|---|---|
++| conv | 464 | 0.025 | 0.037 | 0.09 | 1.29% |
++| matmul | 27 | 0.052 | 0.091 | 0.34 | 1.80% |
++| pool | 16 | 0.102 | 0.290 | 0.44 | 6.16% |
++| reduce | 6 | **0.593** | 1.488 | 2.16 | **104.74%** |
++
++A "keep 97% of each group" rule forces acceptance of 97% of `reduce`, whose
++predictions are wrong by a median of 105%. The global gate rejects all of them
++because every `reduce` candidate has sd above 0.20, and that is exactly right.
++
++**A coverage target per group is the wrong objective.** The gate's job is not to
++accept a fixed fraction of each group — it is to accept only predictions the model
++can support, and the sd already encodes which those are.
++
++The table also confirms the uncertainty is calibrated across groups: sd p50 rises
++0.025 → 0.052 → 0.102 → 0.593 exactly as error p50 rises 1.29% → 1.80% → 6.16% →
++104.74%. The gate is reading a real signal, not an artefact.
++
+ ## 14. Reproduce
+ 
+ ```bash
+-- 
+2.39.5
+
